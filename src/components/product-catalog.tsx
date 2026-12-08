@@ -28,6 +28,7 @@ import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
 import { StockAdjustmentModal } from "@/features/inventory/stock-adjustment-modal";
 import { StockStatusPage } from "@/features/inventory/stock-status-page";
 import { StockLevel } from "@/features/inventory/stock-levels";
+import { InstallAppButton } from "@/features/pwa/install-app-button";
 import { useCategories, useStockMovements } from "@/features/inventory/use-inventory-storage";
 import { useCurrentPage } from "@/features/inventory/use-current-page";
 import { BulkMovementLine, ProductDraft, StockMovement } from "@/features/inventory/types";
@@ -341,6 +342,7 @@ export default function ProductCatalog() {
             <ChartNoAxesCombined size={18} /> <span>Raporlar</span>
           </a>
         </nav>
+        <InstallAppButton />
       </aside>
 
       <section className="main-panel">

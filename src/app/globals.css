@@ -102,6 +102,12 @@ a { color: inherit; text-decoration: none; }
   content: "";
 }
 .nav-link.active svg { color: #b2a1ff; }
+.pwa-install-wrap { position: relative; margin-top: auto; padding-top: 16px; }
+.pwa-install-button { display: flex; width: 100%; min-height: 42px; align-items: center; justify-content: center; gap: 11px; padding: 0 12px; color: #c8c2eb; background: rgb(143 121 244 / 9%); border: 1px solid rgb(169 148 255 / 18%); border-radius: 10px; transition: background .18s ease, border-color .18s ease; }
+.pwa-install-button:hover { background: rgb(143 121 244 / 16%); border-color: rgb(169 148 255 / 34%); }
+.pwa-install-button svg { flex: 0 0 auto; color: #b2a1ff; }
+.pwa-install-label { display: none; color: #e2dcff; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.pwa-install-help { position: absolute; bottom: calc(100% + 7px); left: 0; width: 100%; padding: 10px 11px; color: #d9d6e6; background: #1b1e2c; border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 28px rgb(0 0 0 / 30%); font-size: 10px; line-height: 1.5; }
 
 .main-panel { width: calc(100% - 248px); min-height: 100vh; margin-left: 248px; }
 .page-content { width: min(100%, 1500px); margin: 0 auto; padding: 64px 58px 54px; }
@@ -284,6 +290,10 @@ h1, h2 { font-family: var(--font-heading); }
   .nav-link { min-height: 39px; flex: 0 0 auto; gap: 8px; padding: 0 10px; font-size: 10px; }
   .nav-link svg { width: 16px; height: 16px; }
   .nav-link.active::before { top: auto; right: 12px; bottom: -1px; left: 12px; width: auto; height: 2px; border-radius: 3px 3px 0 0; }
+  .pwa-install-wrap { margin-top: 12px; padding-top: 0; }
+  .pwa-install-button { width: auto; min-height: 36px; justify-content: flex-start; }
+  .pwa-install-label { display: inline; }
+  .pwa-install-help { top: calc(100% + 7px); right: 0; bottom: auto; left: auto; z-index: 5; width: min(260px, calc(100vw - 32px)); }
   .main-panel { width: 100%; margin-left: 0; }
   .page-content { padding: 34px 16px 35px; }
   .page-heading { align-items: flex-start; margin-bottom: 22px; }
@@ -308,6 +318,11 @@ h1, h2 { font-family: var(--font-heading); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+}
+
+@media (min-width: 681px) {
+  .sidebar.is-expanded .pwa-install-button { justify-content: flex-start; }
+  .sidebar.is-expanded .pwa-install-label { display: inline; }
 }
 
 .summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 22px; }
