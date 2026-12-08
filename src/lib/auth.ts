@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const SESSION_COOKIE_NAME = "samas_erp_session";
-export const SESSION_DURATION_SECONDS = 60 * 60 * 12;
+export const SESSION_DURATION_SECONDS = 10 * 365 * 24 * 60 * 60;
 const DEVELOPMENT_SESSION_SECRET = "local-only-samas-erp-session-secret";
 
 type SessionClaims = {

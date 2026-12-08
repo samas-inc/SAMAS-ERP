@@ -37,7 +37,7 @@ export default function LoginForm() {
 
   return (
     <main className="login-screen">
-      <section className="login-card" aria-labelledby="login-title">
+      <section className="login-card" aria-label="Giriş">
         <div className="login-brand">
           <Image
             src="/yildizsamas.png"
@@ -46,13 +46,6 @@ export default function LoginForm() {
             height={1239}
             priority
           />
-        </div>
-        <div className="login-heading">
-          <span className="login-icon"><KeyRound size={19} /></span>
-          <div>
-            <h1 id="login-title">Panele giriş</h1>
-            <p>Kullanıcı bilgilerinle devam et</p>
-          </div>
         </div>
         <form className="login-form" onSubmit={submit}>
           <label className="login-field">

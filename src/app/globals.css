@@ -108,21 +108,11 @@ a { color: inherit; text-decoration: none; }
 .pwa-install-button svg { flex: 0 0 auto; color: #b2a1ff; }
 .pwa-install-label { display: none; color: #e2dcff; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .pwa-install-help { position: absolute; bottom: calc(100% + 7px); left: 0; width: 100%; padding: 10px 11px; color: #d9d6e6; background: #1b1e2c; border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 28px rgb(0 0 0 / 30%); font-size: 10px; line-height: 1.5; }
-.logout-button { display: flex; width: 100%; min-height: 42px; align-items: center; justify-content: center; gap: 11px; padding: 0 12px; color: #aeb3c2; background: transparent; border: 1px solid transparent; border-radius: 10px; transition: color .18s ease, background .18s ease; }
-.logout-button:hover { color: #f1bdc0; background: rgb(235 108 118 / 8%); }
-.logout-button svg { flex: 0 0 auto; }
-.logout-label { display: none; font-size: 11px; font-weight: 500; white-space: nowrap; }
-.sidebar.is-expanded .logout-button { justify-content: flex-start; }
-.sidebar.is-expanded .logout-label { display: inline; }
 
 .login-screen { position: relative; display: grid; min-height: 100vh; padding: 28px 18px; background: radial-gradient(ellipse at 15% 12%, rgb(101 72 186 / 20%), transparent 34%), radial-gradient(ellipse at 88% 82%, rgb(40 104 135 / 13%), transparent 34%), #090b12; place-items: center; }
 .login-card { width: min(100%, 400px); padding: 30px; background: linear-gradient(145deg, rgb(28 31 46 / 88%), rgb(17 19 30 / 90%)); border: 1px solid rgb(255 255 255 / 11%); border-radius: 17px; box-shadow: 0 26px 80px rgb(0 0 0 / 42%), inset 0 1px rgb(255 255 255 / 5%); }
 .login-brand { width: 162px; height: 55px; margin: 0 auto 30px; }
 .login-brand img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.login-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
-.login-icon { display: grid; width: 42px; height: 42px; flex: 0 0 auto; color: #b5a6ff; background: rgb(147 122 247 / 13%); border: 1px solid rgb(174 154 255 / 17%); border-radius: 12px; place-items: center; }
-.login-heading h1 { margin-bottom: 4px; color: #f0effb; font: 700 20px var(--font-heading); letter-spacing: -.4px; }
-.login-heading p { color: var(--muted); font-size: 11px; }
 .login-form { display: flex; flex-direction: column; gap: 16px; }
 .login-field { display: flex; flex-direction: column; gap: 7px; color: #c3c6d3; font-size: 11px; font-weight: 600; }
 .login-input-wrap { display: flex; min-height: 45px; align-items: center; gap: 10px; padding: 0 12px; color: #83899c; background: rgb(7 9 16 / 48%); border: 1px solid rgb(255 255 255 / 10%); border-radius: 9px; }
@@ -321,8 +311,6 @@ h1, h2 { font-family: var(--font-heading); }
   .pwa-install-button { width: auto; min-height: 36px; justify-content: flex-start; }
   .pwa-install-label { display: inline; }
   .pwa-install-help { top: calc(100% + 7px); right: 0; bottom: auto; left: auto; z-index: 5; width: min(260px, calc(100vw - 32px)); }
-  .logout-button { width: auto; min-height: 36px; justify-content: flex-start; }
-  .logout-label { display: inline; }
   .main-panel { width: 100%; margin-left: 0; }
   .page-content { padding: 34px 16px 35px; }
   .page-heading { align-items: flex-start; margin-bottom: 22px; }
