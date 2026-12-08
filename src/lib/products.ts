@@ -17,8 +17,7 @@ export type ProductInput = Omit<
   "id" | "createdAt" | "updatedAt"
 >;
 
-export const API_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8787";
+export const API_URL = "";
 
 export function formatCurrency(cents: number | null) {
   if (cents === null) return "Belirtilmedi";

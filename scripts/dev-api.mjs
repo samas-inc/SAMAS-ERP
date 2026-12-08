@@ -11,12 +11,22 @@ noProxyHosts.add("workers.dev");
 noProxyHosts.add(".workers.dev");
 
 const noProxy = [...noProxyHosts].join(",");
-const env = { ...process.env, NO_PROXY: noProxy, no_proxy: noProxy };
 const wranglerCli = resolve("node_modules/wrangler/wrangler-dist/cli.js");
-const child = spawn(process.execPath, [wranglerCli, "dev", "--ip", "127.0.0.1"], {
+const developmentSessionSecret = "local-only-samas-erp-session-secret";
+const env = {
+  ...process.env,
+  NO_PROXY: noProxy,
+  no_proxy: noProxy,
+  SESSION_SECRET: developmentSessionSecret,
+};
+const child = spawn(
+  process.execPath,
+  [wranglerCli, "dev", "--ip", "127.0.0.1"],
+  {
   env,
   stdio: "inherit",
-});
+  },
+);
 
 child.on("error", (error) => {
   console.error("Cloudflare Worker başlatılamadı:", error.message);

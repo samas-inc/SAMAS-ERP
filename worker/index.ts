@@ -3,6 +3,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 interface Env {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
+  SESSION_SECRET?: string;
 }
 
 type ProductRow = {
@@ -65,6 +66,55 @@ function toProduct(row: ProductRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function base64UrlToBytes(value: string) {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+  return Uint8Array.from(atob(padded), (character) => character.charCodeAt(0));
+}
+
+async function hasValidSession(token: string | null, secret: string | undefined) {
+  if (!token || !secret) return false;
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra) return false;
+
+  try {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      base64UrlToBytes(signature),
+      new TextEncoder().encode(payload),
+    );
+    if (!valid) return false;
+
+    const claims = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payload))) as {
+      username?: unknown;
+      issuedAt?: unknown;
+      expiresAt?: unknown;
+    };
+    const now = Math.floor(Date.now() / 1000);
+    return (
+      typeof claims.username === "string" &&
+      claims.username.length > 0 &&
+      typeof claims.issuedAt === "number" &&
+      Number.isInteger(claims.issuedAt) &&
+      typeof claims.expiresAt === "number" &&
+      Number.isInteger(claims.expiresAt) &&
+      claims.issuedAt <= now + 60 &&
+      claims.expiresAt > now &&
+      claims.expiresAt - claims.issuedAt <= 60 * 60 * 12
+    );
+  } catch {
+    return false;
+  }
 }
 
 function validateInput(value: unknown): ProductInput | string {
@@ -209,6 +259,7 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
 
 const worker = {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const pathname = new URL(request.url).pathname;
     const allowedOrigins = (env.ALLOWED_ORIGINS ?? "http://localhost:3000")
       .split(",")
       .map((value) => value.trim())
@@ -225,12 +276,23 @@ const worker = {
           ? {
               "Access-Control-Allow-Origin": requestOrigin,
               "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-              "Access-Control-Allow-Headers": "Content-Type",
+              "Access-Control-Allow-Headers": "Content-Type, Authorization",
               "Access-Control-Max-Age": "86400",
               Vary: "Origin",
             }
           : {},
       });
+    }
+
+    if (pathname.startsWith("/api/")) {
+      const authorization = request.headers.get("Authorization");
+      const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1] ?? null;
+      if (!env.SESSION_SECRET) {
+        return json({ error: "API oturum anahtarı yapılandırılmamış." }, 503);
+      }
+      if (!(await hasValidSession(token, env.SESSION_SECRET))) {
+        return json({ error: "Oturum doğrulanamadı." }, 401);
+      }
     }
 
     try {
