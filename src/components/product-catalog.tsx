@@ -89,7 +89,7 @@ export default function ProductCatalog() {
       } catch {
         savedView = null;
       }
-      setProductView(savedView === "table" || savedView === "cards" ? savedView : mobileQuery.matches ? "cards" : "table");
+      setProductView(mobileQuery.matches ? "cards" : savedView === "table" || savedView === "cards" ? savedView : "table");
     };
     syncProductView();
     mobileQuery.addEventListener("change", syncProductView);
@@ -106,10 +106,14 @@ export default function ProductCatalog() {
   }, []);
 
   function changeProductView(view: "table" | "cards") {
-    setProductView(view);
     const mobile = window.matchMedia("(max-width: 680px)").matches;
+    if (mobile) {
+      setProductView("cards");
+      return;
+    }
+    setProductView(view);
     try {
-      window.localStorage.setItem(mobile ? "samas-erp-product-view-mobile" : "samas-erp-product-view-desktop", view);
+      window.localStorage.setItem("samas-erp-product-view-desktop", view);
     } catch {
       // The current selection still applies for this page when storage is unavailable.
     }
