@@ -387,7 +387,7 @@ h1, h2 { font-family: var(--font-heading); }
 .live-print-preview .print-label { display: grid; grid-template-rows: 1fr 12px 1fr; width: 100%; height: 100%; padding: 3px 4px; color: #000; background: #fff; }
 .live-print-preview .print-label-with-image { grid-template-rows: minmax(0, 1fr) 131px 12px 131px; }
 .live-print-preview .print-barcode-section { display: grid; grid-template-rows: 24px 1fr 14px; justify-items: stretch; min-height: 0; padding: 2px 0; overflow: hidden; border-bottom: 1px dashed #999; }
-.live-print-preview .print-label-with-image .print-barcode-section { grid-template-rows: 24px 88px 14px; }
+.live-print-preview .print-label-with-image .print-barcode-section { grid-template-rows: 24px 82px 20px; }
 .live-print-preview .print-barcode-section:last-child { border-bottom: 0; }
 .barcode-heading-row { display: flex; min-width: 0; align-items: center; justify-content: center; gap: 5px; }
 .live-print-preview .barcode-heading-row strong, .live-print-preview .barcode-heading-row .print-product-name { color: #000; font: 800 14px Arial, sans-serif; letter-spacing: .4px; line-height: 1; }
@@ -510,7 +510,7 @@ h1, h2 { font-family: var(--font-heading); }
   .print-label { display: grid; grid-template-rows: 1fr 6mm 1fr; align-content: center; width: 100%; height: 100%; padding: 0; overflow: hidden; page-break-inside: avoid; }
   .print-barcode-section { display: grid; grid-template-rows: 4mm 1fr 3mm; justify-items: stretch; width: 100%; height: 100%; padding: 0; overflow: hidden; border-bottom: .25mm dashed #888; }
   .print-label-with-image { grid-template-rows: minmax(0, 1fr) 31.25mm 6mm 31.25mm; }
-  .print-label-with-image .print-barcode-section { grid-template-rows: 4mm 24mm 3mm; }
+  .print-label-with-image .print-barcode-section { grid-template-rows: 4mm 22mm 5mm; }
   .print-barcode-section:last-child { border-bottom: 0; }
   .print-section-divider { width: 72%; height: 0; align-self: center; justify-self: center; border-top: 0; }
   .print-product-image { width: 100%; height: 100%; }
