@@ -1,0 +1,245 @@
+import type { D1Database } from "@cloudflare/workers-types";
+
+interface Env {
+  DB: D1Database;
+  ALLOWED_ORIGINS?: string;
+}
+
+type ProductRow = {
+  id: string;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  cost_price_cents: number | null;
+  sale_price_cents: number | null;
+  minimum_stock: number;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+};
+
+type ProductInput = {
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  costPriceCents: number | null;
+  salePriceCents: number | null;
+  minimumStock: number;
+  notes: string;
+};
+
+const columns = `
+  id, sku, name, category, unit, cost_price_cents, sale_price_cents,
+  minimum_stock, notes, created_at, updated_at
+`;
+
+function json(data: unknown, status = 200, origin?: string) {
+  const headers = new Headers({
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  if (origin) {
+    headers.set("Access-Control-Allow-Origin", origin);
+    headers.set("Vary", "Origin");
+    headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    headers.set("Access-Control-Allow-Headers", "Content-Type");
+    headers.set("Access-Control-Max-Age", "86400");
+  }
+
+  return new Response(JSON.stringify(data), { status, headers });
+}
+
+function toProduct(row: ProductRow) {
+  return {
+    id: row.id,
+    sku: row.sku,
+    name: row.name,
+    category: row.category,
+    unit: row.unit,
+    costPriceCents: row.cost_price_cents,
+    salePriceCents: row.sale_price_cents,
+    minimumStock: row.minimum_stock,
+    notes: row.notes,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function validateInput(value: unknown): ProductInput | string {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return "Geçerli bir ürün bilgisi gönderin.";
+  }
+
+  const input = value as Record<string, unknown>;
+  const sku = typeof input.sku === "string" ? input.sku.trim().toLocaleUpperCase("tr-TR") : "";
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  const category = typeof input.category === "string" ? input.category.trim() : "";
+  const unit = typeof input.unit === "string" ? input.unit.trim() : "";
+  const notes = typeof input.notes === "string" ? input.notes.trim() : "";
+  const costPriceCents = input.costPriceCents;
+  const salePriceCents = input.salePriceCents;
+  const minimumStock = input.minimumStock;
+
+  if (!sku || sku.length > 64) return "Stok kodu 1–64 karakter olmalıdır.";
+  if (!name || name.length > 120) return "Ürün adı 1–120 karakter olmalıdır.";
+  if (category.length > 80) return "Kategori en fazla 80 karakter olabilir.";
+  if (!unit || unit.length > 24) return "Birim 1–24 karakter olmalıdır.";
+  if (notes.length > 1000) return "Açıklama en fazla 1000 karakter olabilir.";
+  for (const [label, amount] of [
+    ["Alış fiyatı", costPriceCents],
+    ["Satış fiyatı", salePriceCents],
+  ] as const) {
+    if (amount !== null && (!Number.isSafeInteger(amount) || (amount as number) < 0)) {
+      return `${label} geçerli, sıfır veya daha büyük bir tutar olmalıdır.`;
+    }
+  }
+  if (
+    typeof minimumStock !== "number" ||
+    !Number.isFinite(minimumStock) ||
+    minimumStock < 0 ||
+    minimumStock > 1_000_000_000
+  ) {
+    return "Minimum stok değeri sıfır veya daha büyük, geçerli bir sayı olmalıdır.";
+  }
+
+  return {
+    sku,
+    name,
+    category,
+    unit,
+    costPriceCents: costPriceCents as number | null,
+    salePriceCents: salePriceCents as number | null,
+    minimumStock,
+    notes,
+  };
+}
+
+async function parseInput(request: Request) {
+  try {
+    return validateInput(await request.json());
+  } catch {
+    return "İstek gövdesi geçerli JSON olmalıdır.";
+  }
+}
+
+async function handleRequest(request: Request, env: Env, origin?: string) {
+  const url = new URL(request.url);
+  const method = request.method;
+
+  if (url.pathname === "/health" && method === "GET") {
+    return json({ status: "ok" }, 200, origin);
+  }
+
+  if (url.pathname === "/api/products" && method === "GET") {
+    const { results } = await env.DB.prepare(
+      `SELECT ${columns} FROM products WHERE is_active = 1 ORDER BY created_at DESC`,
+    ).all<ProductRow>();
+    return json({ products: results.map(toProduct) }, 200, origin);
+  }
+
+  if (url.pathname === "/api/products" && method === "POST") {
+    const input = await parseInput(request);
+    if (typeof input === "string") return json({ error: input }, 400, origin);
+
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    try {
+      await env.DB.prepare(
+        `INSERT INTO products
+         (id, sku, name, category, unit, cost_price_cents, sale_price_cents, minimum_stock, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(id, input.sku, input.name, input.category, input.unit, input.costPriceCents, input.salePriceCents, input.minimumStock, input.notes, now, now)
+        .run();
+    } catch (error) {
+      if (error instanceof Error && error.message.toLowerCase().includes("unique")) {
+        return json({ error: "Bu stok kodu zaten kullanılıyor." }, 409, origin);
+      }
+      throw error;
+    }
+
+    const product = await env.DB.prepare(`SELECT ${columns} FROM products WHERE id = ?`)
+      .bind(id)
+      .first<ProductRow>();
+    if (!product) throw new Error("Created product could not be read back.");
+    return json({ product: toProduct(product) }, 201, origin);
+  }
+
+  const productMatch = url.pathname.match(/^\/api\/products\/([0-9a-f-]{36})$/i);
+  if (productMatch && method === "PUT") {
+    const input = await parseInput(request);
+    if (typeof input === "string") return json({ error: input }, 400, origin);
+
+    try {
+      const result = await env.DB.prepare(
+        `UPDATE products SET sku = ?, name = ?, category = ?, unit = ?, cost_price_cents = ?,
+         sale_price_cents = ?, minimum_stock = ?, notes = ?, updated_at = ? WHERE id = ? AND is_active = 1`,
+      )
+        .bind(input.sku, input.name, input.category, input.unit, input.costPriceCents, input.salePriceCents, input.minimumStock, input.notes, new Date().toISOString(), productMatch[1])
+        .run();
+      if (!result.meta.changes) return json({ error: "Ürün bulunamadı." }, 404, origin);
+    } catch (error) {
+      if (error instanceof Error && error.message.toLowerCase().includes("unique")) {
+        return json({ error: "Bu stok kodu zaten kullanılıyor." }, 409, origin);
+      }
+      throw error;
+    }
+
+    const product = await env.DB.prepare(`SELECT ${columns} FROM products WHERE id = ?`)
+      .bind(productMatch[1])
+      .first<ProductRow>();
+    if (!product) throw new Error("Updated product could not be read back.");
+    return json({ product: toProduct(product) }, 200, origin);
+  }
+
+  if (productMatch && method === "DELETE") {
+    const result = await env.DB.prepare(
+      "UPDATE products SET is_active = 0, updated_at = ? WHERE id = ? AND is_active = 1",
+    )
+      .bind(new Date().toISOString(), productMatch[1])
+      .run();
+    if (!result.meta.changes) return json({ error: "Ürün bulunamadı." }, 404, origin);
+    return json({ archived: true }, 200, origin);
+  }
+
+  return json({ error: "İstenen adres bulunamadı." }, 404, origin);
+}
+
+const worker = {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const allowedOrigins = (env.ALLOWED_ORIGINS ?? "http://localhost:3000")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const requestOrigin = request.headers.get("Origin");
+    if (requestOrigin && !allowedOrigins.includes(requestOrigin)) {
+      return json({ error: "Bu kaynaktan API erişimine izin verilmiyor." }, 403);
+    }
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: requestOrigin
+          ? {
+              "Access-Control-Allow-Origin": requestOrigin,
+              "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+              "Access-Control-Allow-Headers": "Content-Type",
+              "Access-Control-Max-Age": "86400",
+              Vary: "Origin",
+            }
+          : {},
+      });
+    }
+
+    try {
+      return await handleRequest(request, env, requestOrigin ?? undefined);
+    } catch (error) {
+      console.error("Inventory API request failed", error);
+      return json({ error: "Sunucu hatası. Lütfen daha sonra tekrar deneyin." }, 500, requestOrigin ?? undefined);
+    }
+  },
+};
+
+export default worker;

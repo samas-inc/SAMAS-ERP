@@ -1,0 +1,33 @@
+{
+  "name": "samas-erp",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "dev:api": "node scripts/dev-api.mjs",
+    "deploy:api": "wrangler deploy",
+    "d1:create": "wrangler d1 create samas-erp",
+    "d1:migrate:local": "wrangler d1 migrations apply samas-erp --local",
+    "d1:migrate:remote": "wrangler d1 migrations apply samas-erp --remote",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "lucide-react": "^1.88.0",
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.0",
+    "typescript": "^5",
+    "wrangler": "^4.171.1"
+  }
+}

@@ -1,0 +1,15 @@
+name = "samas-erp-api"
+main = "worker/index.ts"
+compatibility_date = "2026-12-07"
+workers_dev = false
+preview_urls = false
+
+[vars]
+ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "samas-erp"
+database_id = "4afc9168-17e6-44ee-aaa2-a85f143c88cb"
+migrations_dir = "db/migrations"
+remote = true

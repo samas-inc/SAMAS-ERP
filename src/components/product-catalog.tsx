@@ -1,0 +1,671 @@
+"use client";
+
+import {
+  Archive,
+  ArrowDownToLine,
+  ArrowUpRight,
+  Boxes,
+  ChartNoAxesCombined,
+  ChevronDown,
+  ClipboardList,
+  ImagePlus,
+  LayoutDashboard,
+  Package,
+  Plus,
+  Printer,
+  Search,
+  Tags,
+  X,
+} from "lucide-react";
+import Link from "next/link";
+import Image from "next/image";
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import { formatCurrency, Product } from "@/lib/products";
+import { BarcodeLabel } from "@/features/inventory/barcode";
+import { writeCategories, writeStockMovements } from "@/features/inventory/browser-storage";
+import { archiveProductRequest, getErrorMessage, priceToInput, requestProducts, saveProductRequest, toProductInput } from "@/features/inventory/product-service";
+import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
+import { StockAdjustmentModal } from "@/features/inventory/stock-adjustment-modal";
+import { StockStatusPage } from "@/features/inventory/stock-status-page";
+import { StockLevel } from "@/features/inventory/stock-levels";
+import { useCategories, useStockMovements } from "@/features/inventory/use-inventory-storage";
+import { useCurrentPage } from "@/features/inventory/use-current-page";
+import { BulkMovementLine, ProductDraft, StockMovement } from "@/features/inventory/types";
+
+export default function ProductCatalog() {
+  const [currentPage, setCurrentPage] = useCurrentPage();
+  const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("Tüm kategoriler");
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [formError, setFormError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [skuPreview, setSkuPreview] = useState("");
+  const [namePreview, setNamePreview] = useState("");
+  const [imagePreview, setImagePreview] = useState("");
+  const [productImages, setProductImages] = useState<Record<string, string>>({});
+  const [imageError, setImageError] = useState("");
+  const customCategories = useCategories();
+  const [categoryPreview, setCategoryPreview] = useState("");
+  const [isAddingCategory, setIsAddingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [categoryError, setCategoryError] = useState("");
+  const stockMovements = useStockMovements();
+  const [movementMode, setMovementMode] = useState<"in" | "out" | "bulk" | "edit" | null>(null);
+  const [editingMovementId, setEditingMovementId] = useState("");
+  const [movementProductId, setMovementProductId] = useState("");
+  const [movementType, setMovementType] = useState<"in" | "out">("in");
+  const [movementQuantity, setMovementQuantity] = useState("1");
+  const [movementDate, setMovementDate] = useState("");
+  const [movementNote, setMovementNote] = useState("");
+  const [bulkLines, setBulkLines] = useState<BulkMovementLine[]>([]);
+  const [movementError, setMovementError] = useState("");
+  const [adjustingStock, setAdjustingStock] = useState<StockLevel | null>(null);
+  const [stockTargetQuantity, setStockTargetQuantity] = useState("");
+  const [stockAdjustmentError, setStockAdjustmentError] = useState("");
+  const [isCreating, setIsCreating] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    requestProducts()
+      .then((loadedProducts) => {
+        setProducts(loadedProducts);
+      })
+      .catch((requestError: unknown) => {
+        setError(getErrorMessage(requestError));
+      })
+      .finally(() => setIsLoading(false));
+  }, []);
+
+  const categories = useMemo(
+    () => [...new Set([...products.map((product) => product.category).filter(Boolean), ...customCategories])],
+    [customCategories, products],
+  );
+  const filteredProducts = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase("tr-TR");
+
+    return products.filter((product) => {
+      const matchesCategory =
+        categoryFilter === "Tüm kategoriler" ||
+        product.category === categoryFilter;
+      const matchesQuery =
+        !query ||
+        [product.name, product.sku, product.category]
+          .join(" ")
+          .toLocaleLowerCase("tr-TR")
+          .includes(query);
+
+      return matchesCategory && matchesQuery;
+    });
+  }, [categoryFilter, products, search]);
+  const categoryCount = categories.length;
+  const configuredPrices = products.filter((product) => product.salePriceCents !== null);
+  const inboundMovementCount = stockMovements.filter((movement) => movement.type === "in").length;
+  const outboundMovementCount = stockMovements.filter((movement) => movement.type === "out").length;
+  const catalogValue = products.reduce((total, product) => total + (product.salePriceCents ?? 0), 0);
+  const pageTitles = {
+    overview: ["GENEL BAKIŞ", "Genel bakış", "Envanterinin güncel görünümü."],
+    products: ["ENVANTER", "Ürün kartları", "Envanterindeki ürünleri oluştur ve yönet."],
+    categories: ["ENVANTER", "Kategoriler", "Ürün kategorilerini oluştur ve düzenle."],
+    movements: ["ENVANTER", "Stok hareketleri", ""],
+    stock: ["ENVANTER", "Stok durumu", ""],
+    reports: ["ANALİZ", "Raporlar", "Ürün kataloğundaki mevcut verilerin özeti."],
+  } as const;
+
+  function addCategory() {
+    const name = newCategoryName.trim();
+    if (!name) {
+      setCategoryError("Kategori adı boş olamaz.");
+      return;
+    }
+    if (categories.some((category) => category.toLocaleLowerCase("tr-TR") === name.toLocaleLowerCase("tr-TR"))) {
+      setCategoryError("Bu kategori zaten mevcut.");
+      return;
+    }
+    const updated = [...customCategories, name];
+    writeCategories(updated);
+    setCategoryPreview(name);
+    setNewCategoryName("");
+    setCategoryError("");
+    setIsAddingCategory(false);
+  }
+
+  function localDateTimeValue(date = new Date()) {
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  }
+
+  function openMovementForm(mode: "in" | "out" | "bulk") {
+    setMovementError("");
+    setEditingMovementId("");
+    setMovementProductId(products[0]?.id ?? "");
+    setMovementType(mode === "out" ? "out" : "in");
+    setMovementQuantity("1");
+    setMovementDate(localDateTimeValue());
+    setMovementNote("");
+    setBulkLines([{ productId: products[0]?.id ?? "", type: mode === "out" ? "out" : "in", quantity: "1" }]);
+    setMovementMode(mode);
+  }
+
+  function editMovement(movement: StockMovement) {
+    setMovementError("");
+    setEditingMovementId(movement.id);
+    setMovementProductId(movement.productId);
+    setMovementType(movement.type);
+    setMovementQuantity(String(movement.quantity));
+    setMovementDate(localDateTimeValue(new Date(movement.occurredAt)));
+    setMovementNote(movement.note);
+    setMovementMode("edit");
+  }
+
+  function saveMovements(next: StockMovement[]) {
+    writeStockMovements(next);
+    setMovementMode(null);
+    setEditingMovementId("");
+    setMovementError("");
+  }
+
+  function openStockAdjustment(level: StockLevel) {
+    setAdjustingStock(level);
+    setStockTargetQuantity(String(level.quantity));
+    setStockAdjustmentError("");
+  }
+
+  function submitStockAdjustment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const target = Number(stockTargetQuantity);
+    if (!Number.isFinite(target) || target < 0) {
+      setStockAdjustmentError("Sıfır veya daha büyük geçerli bir miktar girin.");
+      return;
+    }
+    if (!adjustingStock) return;
+
+    const difference = target - adjustingStock.quantity;
+    if (difference !== 0) {
+      const movement: StockMovement = {
+        id: crypto.randomUUID(),
+        productId: adjustingStock.product.id,
+        type: difference > 0 ? "in" : "out",
+        quantity: Math.abs(difference),
+        occurredAt: new Date().toISOString(),
+        note: `Stok düzeltme · ${adjustingStock.quantity} → ${target}`,
+      };
+      writeStockMovements([movement, ...stockMovements]);
+    }
+    setAdjustingStock(null);
+  }
+
+  function submitMovement(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!movementDate || !Number.isFinite(new Date(movementDate).getTime())) {
+      setMovementError("Geçerli bir tarih ve saat seçin.");
+      return;
+    }
+    const occurredAt = new Date(movementDate).toISOString();
+    if (movementMode === "bulk") {
+      const invalidLine = bulkLines.find((line) => !line.productId || !Number.isFinite(Number(line.quantity)) || Number(line.quantity) <= 0);
+      if (invalidLine || bulkLines.length === 0) {
+        setMovementError("Her satır için ürün ve sıfırdan büyük miktar girin.");
+        return;
+      }
+      const created = bulkLines.map((line) => ({ id: crypto.randomUUID(), productId: line.productId, type: line.type, quantity: Number(line.quantity), occurredAt, note: movementNote.trim() }));
+      saveMovements([...created, ...stockMovements]);
+      return;
+    }
+    const quantity = Number(movementQuantity);
+    if (!movementProductId || !Number.isFinite(quantity) || quantity <= 0) {
+      setMovementError("Ürün seçin ve sıfırdan büyük bir miktar girin.");
+      return;
+    }
+    const movement: StockMovement = { id: editingMovementId || crypto.randomUUID(), productId: movementProductId, type: movementType, quantity, occurredAt, note: movementNote.trim() };
+    saveMovements(movementMode === "edit" ? stockMovements.map((item) => item.id === editingMovementId ? movement : item) : [movement, ...stockMovements]);
+  }
+
+  async function saveProduct(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const draft: ProductDraft = {
+      sku: String(formData.get("sku") ?? ""),
+      name: String(formData.get("name") ?? ""),
+      category: String(formData.get("category") ?? ""),
+      unit: String(formData.get("unit") ?? ""),
+      costPrice: String(formData.get("costPrice") ?? ""),
+      salePrice: String(formData.get("salePrice") ?? ""),
+      minimumStock: String(formData.get("minimumStock") ?? "0"),
+      notes: editingProduct?.notes ?? "",
+    };
+    const input = toProductInput(draft);
+
+    if (!input.sku || !input.name || !input.unit) {
+      setFormError("Stok kodu, ürün adı ve birim zorunludur.");
+      return;
+    }
+
+    if (
+      [input.costPriceCents, input.salePriceCents, input.minimumStock].some(
+        (value) => value !== null && (!Number.isFinite(value) || value < 0),
+      )
+    ) {
+      setFormError("Fiyat ve minimum stok değerleri sıfır veya daha büyük olmalıdır.");
+      return;
+    }
+
+    setIsSaving(true);
+    setFormError("");
+    setNotice("");
+
+    try {
+      const isEditing = editingProduct !== null;
+      const savedProduct = await saveProductRequest(editingProduct?.id ?? null, input);
+
+      if (imagePreview) setProductImages((current) => ({ ...current, [savedProduct.id]: imagePreview }));
+      setProducts((current) =>
+        isEditing
+          ? current.map((product) =>
+              product.id === savedProduct.id ? savedProduct : product,
+            )
+          : [savedProduct, ...current],
+      );
+      setIsCreating(false);
+      setEditingProduct(null);
+      setNotice(isEditing ? "Ürün kartı güncellendi." : "Ürün kartı oluşturuldu.");
+    } catch (requestError) {
+      setFormError(getErrorMessage(requestError));
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function archiveProduct(product: Product) {
+    if (!window.confirm(`"${product.name}" ürününü arşivlemek istiyor musunuz?`)) {
+      return;
+    }
+
+    setError("");
+    setNotice("");
+
+    try {
+      await archiveProductRequest(product.id);
+
+      setProducts((current) =>
+        current.filter((currentProduct) => currentProduct.id !== product.id),
+      );
+      setNotice("Ürün kartı arşivlendi.");
+    } catch (requestError) {
+      setError(getErrorMessage(requestError));
+    }
+  }
+
+  const closeForm = () => {
+    setIsCreating(false);
+    setEditingProduct(null);
+    setSkuPreview("");
+    setNamePreview("");
+    setCategoryPreview("");
+    setImagePreview("");
+    setImageError("");
+    setFormError("");
+  };
+
+  return (
+    <main className={`app-shell ${isCreating || editingProduct || movementMode || adjustingStock ? "modal-open" : ""}`}>
+      <aside
+        className={`sidebar ${isSidebarExpanded ? "is-expanded" : ""}`}
+        onMouseEnter={() => setIsSidebarExpanded(true)}
+        onMouseLeave={() => setIsSidebarExpanded(false)}
+        onFocusCapture={() => setIsSidebarExpanded(true)}
+      >
+        <Link className="brand" href="/" aria-label="Samas ERP ana sayfa">
+          <Image className="brand-logo" src="/yildizsamas.png" alt="Samas" width={3670} height={1239} priority />
+        </Link>
+
+        <nav className="side-nav" aria-label="Ana menü">
+          <a className={`nav-link ${currentPage === "overview" ? "active" : ""}`} href="#overview" title="Genel bakış" onClick={() => { setCurrentPage("overview"); setIsSidebarExpanded(false); }} aria-current={currentPage === "overview" ? "page" : undefined}>
+            <LayoutDashboard size={18} /> <span>Genel bakış</span>
+          </a>
+          <a className={`nav-link ${currentPage === "products" ? "active" : ""}`} href="#products" title="Ürün kartları" onClick={() => { setCurrentPage("products"); setIsSidebarExpanded(false); }} aria-current={currentPage === "products" ? "page" : undefined}>
+            <Package size={18} /> <span>Ürün kartları</span>
+          </a>
+          <a className={`nav-link ${currentPage === "stock" ? "active" : ""}`} href="#stock" title="Stok durumu" onClick={() => { setCurrentPage("stock"); setIsSidebarExpanded(false); }} aria-current={currentPage === "stock" ? "page" : undefined}>
+            <Boxes size={18} /> <span>Stok durumu</span>
+          </a>
+          <a className={`nav-link ${currentPage === "movements" ? "active" : ""}`} href="#movements" title="Stok hareketleri" onClick={() => { setCurrentPage("movements"); setIsSidebarExpanded(false); }} aria-current={currentPage === "movements" ? "page" : undefined}>
+            <ArrowDownToLine size={18} /> <span>Stok hareketleri</span>
+          </a>
+          <a className={`nav-link ${currentPage === "categories" ? "active" : ""}`} href="#categories" title="Kategoriler" onClick={() => { setCurrentPage("categories"); setIsSidebarExpanded(false); }} aria-current={currentPage === "categories" ? "page" : undefined}>
+            <Tags size={18} /> <span>Kategoriler</span>
+          </a>
+          <a className={`nav-link ${currentPage === "reports" ? "active" : ""}`} href="#reports" title="Raporlar" onClick={() => { setCurrentPage("reports"); setIsSidebarExpanded(false); }} aria-current={currentPage === "reports" ? "page" : undefined}>
+            <ChartNoAxesCombined size={18} /> <span>Raporlar</span>
+          </a>
+        </nav>
+      </aside>
+
+      <section className="main-panel">
+        <div className="page-content" id={currentPage}>
+          <div className="page-heading">
+            <div>
+              <div className="eyebrow">{pageTitles[currentPage][0]}</div>
+              <h1>{pageTitles[currentPage][1]}</h1>
+              {pageTitles[currentPage][2] && <p>{pageTitles[currentPage][2]}</p>}
+            </div>
+            {(currentPage === "products" || currentPage === "categories") && <button
+              className="primary-button"
+              onClick={() => {
+                if (currentPage === "categories") {
+                  setIsAddingCategory(true);
+                  setCategoryError("");
+                  return;
+                }
+                setError("");
+                setNotice("");
+                setFormError("");
+                setEditingProduct(null);
+                setSkuPreview("");
+                setNamePreview("");
+                setImagePreview("");
+                setImageError("");
+                setCategoryPreview("");
+                setIsCreating(true);
+              }}
+            >
+              <Plus size={17} strokeWidth={2.4} /> {currentPage === "categories" ? "Yeni kategori" : "Ürün ekle"}
+            </button>}
+          </div>
+
+          {currentPage === "overview" && <>
+            <section className="summary-grid overview-summary-grid" aria-label="Envanter özeti">
+              <article className="summary-card"><span className="summary-icon"><Package size={18} /></span><span>Aktif ürün</span><strong>{isLoading ? "—" : products.length}</strong><small>Katalogdaki ürün kartları</small></article>
+              <article className="summary-card"><span className="summary-icon blue"><Boxes size={18} /></span><span>Kategori</span><strong>{isLoading ? "—" : categoryCount}</strong><small>Tanımlı ürün grubu</small></article>
+              <article className="summary-card"><span className="summary-icon green"><ArrowUpRight size={18} /></span><span>Satış fiyatı tanımlı</span><strong>{isLoading ? "—" : configuredPrices.length}</strong><small>Fiyatı girilmiş ürün</small></article>
+              <article className="summary-card"><span className="summary-icon amber"><ChartNoAxesCombined size={18} /></span><span>Birim fiyat toplamı</span><strong>{isLoading ? "—" : formatCurrency(catalogValue)}</strong><small>Adetlerle çarpılmamış katalog tutarı</small></article>
+            </section>
+            <section className="catalog-panel overview-panel"><div className="catalog-heading"><h2>Son eklenen ürünler</h2><button className="text-button" onClick={() => setCurrentPage("products")}>Ürün listesine git <ArrowUpRight size={14} /></button></div>
+              {products.length ? <div className="recent-list">{products.slice(0, 5).map((product) => <div className="recent-row" key={product.id}><span className="product-avatar">{product.name.trim().charAt(0).toLocaleUpperCase("tr-TR")}</span><span><strong>{product.name}</strong><small>{product.sku} · {product.category || "Kategorisiz"}</small></span><b>{formatCurrency(product.salePriceCents)}</b></div>)}</div> : <div className="overview-empty">{isLoading ? "Ürünler yükleniyor..." : "Henüz ürün yok. İlk ürün kartını oluşturarak başlayın."} {!isLoading && <button className="text-button" onClick={() => { setCurrentPage("products"); setSkuPreview(""); setIsCreating(true); }}>Ürün ekle <Plus size={14} /></button>}</div>}
+            </section>
+          </>}
+
+          {currentPage === "categories" && <section className="catalog-panel category-page-panel">
+            <div className="catalog-heading"><div><h2>Kategori listesi <span className="table-count">{categories.length}</span></h2></div><span className="category-page-note">Tarayıcıda saklanır</span></div>
+            {isAddingCategory && <div className="category-create-row"><label className="form-field"><span>Yeni kategori adı</span><input autoFocus maxLength={80} value={newCategoryName} onChange={(event) => { setNewCategoryName(event.target.value); setCategoryError(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCategory(); } }} placeholder="Örn. Elektronik" /></label><button type="button" className="primary-button" onClick={addCategory}><Plus size={15} /> Ekle</button><button type="button" className="secondary-button" onClick={() => { setIsAddingCategory(false); setCategoryError(""); }}>Vazgeç</button>{categoryError && <span className="category-form-error" role="alert">{categoryError}</span>}</div>}
+            {categories.length ? <div className="category-list">{categories.map((category) => <article className="category-list-row" key={category}><span className="category-list-icon"><Tags size={17} /></span><strong>{category}</strong><span>{products.filter((product) => product.category === category).length} ürün</span></article>)}</div> : <div className="overview-empty">Henüz kategori yok. İlk kategorinizi oluşturarak başlayın.</div>}
+          </section>}
+
+          {currentPage === "movements" && <>
+            <section className="movement-summary-grid" aria-label="Stok hareketi özeti">
+              <article className="movement-stat-card"><span className="movement-stat-icon violet"><ClipboardList size={15} /></span><span>Toplam hareket</span><strong>{stockMovements.length}</strong></article>
+              <article className="movement-stat-card"><span className="movement-stat-icon green"><ArrowDownToLine size={15} /></span><span>Giriş</span><strong>{inboundMovementCount}</strong></article>
+              <article className="movement-stat-card"><span className="movement-stat-icon coral"><ArrowUpRight size={15} /></span><span>Çıkış</span><strong>{outboundMovementCount}</strong></article>
+            </section>
+            <section className="movement-action-grid" aria-label="Yeni stok hareketi">
+              <button className="movement-action-card inbound" onClick={() => openMovementForm("in")} disabled={!products.length}><span className="movement-action-icon"><ArrowDownToLine size={19} /></span><strong>Giriş</strong></button>
+              <button className="movement-action-card outbound" onClick={() => openMovementForm("out")} disabled={!products.length}><span className="movement-action-icon"><ArrowUpRight size={19} /></span><strong>Çıkış</strong></button>
+              <button className="movement-action-card bulk" onClick={() => openMovementForm("bulk")} disabled={!products.length}><span className="movement-action-icon"><Boxes size={19} /></span><strong>Toplu hareket</strong></button>
+            </section>
+            <section className="catalog-panel movement-page-panel">
+            <div className="catalog-heading"><div><h2>Hareket geçmişi <span className="table-count">{stockMovements.length}</span></h2></div></div>
+            {stockMovements.length ? <div className="table-scroll"><table className="product-table movement-table"><thead><tr><th>TARİH</th><th>ÜRÜN</th><th>İŞLEM</th><th>MİKTAR</th><th>AÇIKLAMA</th><th><span className="sr-only">İşlemler</span></th></tr></thead><tbody>{[...stockMovements].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).map((movement) => { const product = products.find((item) => item.id === movement.productId); return <tr key={movement.id}><td>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(movement.occurredAt))}</td><td><div className="movement-product-cell"><strong>{product?.name ?? "Arşivlenmiş ürün"}</strong><span className="sku-code">{product?.sku ?? "—"}</span></div></td><td><span className={`movement-badge ${movement.type}`}>{movement.type === "in" ? "Giriş" : "Çıkış"}</span></td><td>{movement.quantity} {product?.unit ?? ""}</td><td className="movement-note-cell">{movement.note || <span className="muted-cell">—</span>}</td><td><button className="row-action" onClick={() => editMovement(movement)}>Düzenle</button></td></tr>; })}</tbody></table></div> : <div className="overview-empty"><strong>Henüz stok hareketi yok</strong><button className="text-button" onClick={() => openMovementForm("in")} disabled={!products.length}><Plus size={14} /> İlk hareketi ekle</button></div>}
+            </section>
+          </>}
+
+          {currentPage === "stock" && <StockStatusPage
+            products={products}
+            movements={stockMovements}
+            isLoading={isLoading}
+            onAdjust={openStockAdjustment}
+          />}
+
+          {currentPage === "reports" && <>
+            <section className="summary-grid report-grid"><article className="summary-card"><span>Toplam ürün</span><strong>{isLoading ? "—" : products.length}</strong><small>Aktif ürün kartı</small></article><article className="summary-card"><span>Kategori sayısı</span><strong>{isLoading ? "—" : categoryCount}</strong><small>Boş kategoriler hariç</small></article><article className="summary-card"><span>Fiyat kapsamı</span><strong>{isLoading || products.length === 0 ? "—" : `${Math.round(configuredPrices.length / products.length * 100)}%`}</strong><small>Satış fiyatı tanımlı ürün oranı</small></article></section>
+            <section className="catalog-panel"><div className="catalog-heading"><h2>Kategori dağılımı</h2><span className="table-count">{products.length} ürün</span></div>{categoryCount ? <div className="category-report">{categories.map((category) => { const count = products.filter((product) => product.category === category).length; const share = products.length ? count / products.length * 100 : 0; return <div className="category-report-row" key={category}><div><strong>{category}</strong><span>{count} ürün · %{Math.round(share)}</span></div><div className="report-track"><i style={{ width: `${share}%` }} /></div></div>; })}</div> : <div className="overview-empty">{isLoading ? "Rapor hazırlanıyor..." : "Rapor oluşturmak için önce ürün kartı ve kategori ekleyin."}</div>}</section>
+          </>}
+
+          {currentPage === "products" && <section className="catalog-panel">
+            <div className="catalog-heading">
+              <div>
+                <h2>Ürün listesi <span className="table-count">{products.length}</span></h2>
+              </div>
+            </div>
+
+            <div className="table-toolbar">
+              <label className="search-field">
+                <Search size={17} />
+                <input
+                  type="search"
+                  placeholder="Ürün adı veya stok kodu ara..."
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  aria-label="Ürünlerde ara"
+                />
+                {search && (
+                  <button type="button" className="clear-search" onClick={() => setSearch("")} aria-label="Aramayı temizle">
+                    <X size={15} />
+                  </button>
+                )}
+              </label>
+              <label className="category-select">
+                <span>Kategori:</span>
+                <select value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}>
+                  <option>Tüm kategoriler</option>
+                  {categories.map((category) => <option key={category}>{category}</option>)}
+                </select>
+                <ChevronDown size={15} />
+              </label>
+            </div>
+
+            {(error || notice) && (
+              <div className={`feedback-banner ${error ? "error" : "success"}`} role={error ? "alert" : "status"}>
+                <span>{error || notice}</span>
+                {error && (
+                  <span className="feedback-hint">
+                    API bağlantısını ve Cloudflare D1 kurulumunu kontrol edin.
+                  </span>
+                )}
+                <button className="feedback-close" onClick={() => { setError(""); setNotice(""); }} aria-label="Bildirimi kapat">
+                  <X size={15} />
+                </button>
+              </div>
+            )}
+
+            <div className="table-scroll">
+              <table className="product-table">
+                <thead>
+                  <tr>
+                    <th>ÜRÜN</th>
+                    <th>STOK KODU</th>
+                    <th>KATEGORİ</th>
+                    <th>BİRİM</th>
+                    <th>ALIŞ FİYATI</th>
+                    <th>SATIŞ FİYATI</th>
+                    <th>MIN. STOK</th>
+                    <th><span className="sr-only">İşlemler</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {isLoading ? (
+                    <tr><td className="table-state" colSpan={8}>Ürünler yükleniyor...</td></tr>
+                  ) : filteredProducts.length === 0 ? (
+                    <tr>
+                      <td className="table-state" colSpan={8}>
+                        <div className="empty-state">
+                          <span className="empty-icon"><Package size={21} /></span>
+                          <strong>{products.length === 0 ? "Henüz ürün kartı yok" : "Aramanızla eşleşen ürün bulunamadı"}</strong>
+                          <span>{products.length === 0 ? "İlk ürün kartınızı oluşturarak başlayın." : "Farklı bir arama veya kategori deneyin."}</span>
+                          {products.length === 0 && (
+                            <button className="text-button" onClick={() => { setSkuPreview(""); setNamePreview(""); setImagePreview(""); setImageError(""); setIsCreating(true); }}>
+                              <Plus size={15} /> İlk ürünü ekle
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredProducts.map((product) => (
+                      <tr key={product.id}>
+                        <td>
+                          <div className="product-name-cell">
+                            <span className="product-avatar">{productImages[product.id] ? <img src={productImages[product.id]} alt="" /> : product.name.trim().charAt(0).toLocaleUpperCase("tr-TR")}</span>
+                            <strong>{product.name}</strong>
+                          </div>
+                        </td>
+                        <td><span className="sku-code">{product.sku}</span></td>
+                        <td>{product.category || <span className="muted-cell">—</span>}</td>
+                        <td>{product.unit}</td>
+                        <td>{formatCurrency(product.costPriceCents)}</td>
+                        <td>{formatCurrency(product.salePriceCents)}</td>
+                        <td>{product.minimumStock} <span className="muted-cell">{product.unit}</span></td>
+                        <td>
+                          <div className="row-actions">
+                            <button className="row-action" onClick={() => { setError(""); setNotice(""); setEditingProduct(product); setSkuPreview(product.sku); setNamePreview(product.name); setImagePreview(productImages[product.id] ?? ""); setImageError(""); setCategoryPreview(product.category); }} aria-label={`${product.name} ürününü düzenle`}>
+                              Düzenle
+                            </button>
+                            <button className="archive-action" onClick={() => archiveProduct(product)} aria-label={`${product.name} ürününü arşivle`}>
+                              <Archive size={15} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="table-footer">
+              <span>{filteredProducts.length} üründen {filteredProducts.length} tanesi gösteriliyor</span>
+            </div>
+          </section>}
+        </div>
+      </section>
+
+      {(isCreating || editingProduct) && (
+        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeForm(); }}>
+          <section className="product-modal" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
+            <div className="modal-header">
+              <div>
+                <span className="modal-icon"><Package size={19} /></span>
+                <div>
+                  <h2 id="product-modal-title">{editingProduct ? "Ürün kartını düzenle" : "Yeni ürün kartı"}</h2>
+                </div>
+              </div>
+              <button className="icon-button" onClick={closeForm} aria-label="Pencereyi kapat"><X size={19} /></button>
+            </div>
+            {formError && <div className="modal-error" role="alert">{formError}</div>}
+            <form className="product-form" onSubmit={saveProduct}>
+              <div className="form-grid">
+                <div className="full-width image-upload-field">
+                  <span>Ürün görseli</span>
+                  <div className="image-upload-control">
+                    {imagePreview ? <img className="image-upload-preview" src={imagePreview} alt="Seçilen ürün görseli" /> : <span className="image-upload-placeholder"><ImagePlus size={22} /></span>}
+                    <div className="image-upload-actions">
+                      <label className="secondary-button" htmlFor="product-image-upload">{imagePreview ? "Görseli değiştir" : "Görsel seç"}</label>
+                      <input id="product-image-upload" type="file" accept="image/*" onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        if (!file) return;
+                        if (!file.type.startsWith("image/")) { setImageError("Lütfen bir görsel dosyası seçin."); return; }
+                        if (file.size > 5 * 1024 * 1024) { setImageError("Görsel en fazla 5 MB olabilir."); return; }
+                        setImageError("");
+                        setImagePreview(URL.createObjectURL(file));
+                      }} />
+                      <small>PNG, JPG veya WEBP · en fazla 5 MB</small>
+                      {imageError && <small className="image-error" role="alert">{imageError}</small>}
+                    </div>
+                  </div>
+                </div>
+                <label className="form-field">
+                  <span>Ürün adı <i>*</i></span>
+                  <input name="name" required maxLength={120} placeholder="Örn. Endüstriyel rulman" value={namePreview} onChange={(event) => setNamePreview(event.target.value)} autoFocus />
+                </label>
+                <label className="form-field">
+                  <span>Stok kodu <i>*</i></span>
+                  <input name="sku" required maxLength={64} placeholder="Örn. RUL-6204" value={skuPreview} onChange={(event) => setSkuPreview(event.target.value)} />
+                </label>
+                <label className="form-field">
+                  <span>Kategori</span>
+                  <select name="category" value={categoryPreview} onChange={(event) => setCategoryPreview(event.target.value)}>
+                    <option value="">Kategori seçin</option>
+                    {categories.map((category) => <option key={category} value={category}>{category}</option>)}
+                  </select>
+                  <button type="button" className="text-button category-add-button" onClick={() => { setIsAddingCategory(true); setCategoryError(""); }}><Plus size={13} /> Yeni kategori tanımla</button>
+                  {isAddingCategory && <div className="category-inline-create"><input aria-label="Yeni kategori adı" maxLength={80} value={newCategoryName} onChange={(event) => { setNewCategoryName(event.target.value); setCategoryError(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCategory(); } }} placeholder="Kategori adı" /><button type="button" className="secondary-button" onClick={addCategory}>Ekle</button>{categoryError && <small className="category-form-error" role="alert">{categoryError}</small>}</div>}
+                </label>
+                <label className="form-field">
+                  <span>Birim <i>*</i></span>
+                  <select name="unit" required defaultValue={editingProduct?.unit ?? "Adet"}>
+                    {["Adet", "Kutu", "Paket", "Kg", "Gr", "Litre", "Metre", "Set"].map((unit) => <option key={unit}>{unit}</option>)}
+                  </select>
+                </label>
+                <label className="form-field">
+                  <span>Alış fiyatı</span>
+                  <div className="input-with-suffix">
+                    <input name="costPrice" type="number" min="0" step="0.01" placeholder="0,00" defaultValue={editingProduct ? priceToInput(editingProduct.costPriceCents) : ""} />
+                    <span>TRY</span>
+                  </div>
+                </label>
+                <label className="form-field">
+                  <span>Satış fiyatı</span>
+                  <div className="input-with-suffix">
+                    <input name="salePrice" type="number" min="0" step="0.01" placeholder="0,00" defaultValue={editingProduct ? priceToInput(editingProduct.salePriceCents) : ""} />
+                    <span>TRY</span>
+                  </div>
+                </label>
+                <label className="form-field">
+                  <span>Minimum stok seviyesi</span>
+                  <input name="minimumStock" type="number" min="0" step="0.001" defaultValue={editingProduct?.minimumStock ?? 0} />
+                  <small>Stok bu eşiğin altına indiğinde uyarı verilecek.</small>
+                </label>
+                <div className="full-width label-preview-wrap">
+                  <div className="label-preview-title"><strong>Tek etiket önizlemesi</strong><span>4 × 6 inç · giriş ve çıkış birlikte</span></div>
+                  {skuPreview.trim() ? <div className="live-print-preview"><BarcodeLabel sku={skuPreview} productName={namePreview} /></div> : <div className="barcode-empty">Stok kodu girildiğinde tek etiket önizlemesi burada görünür.</div>}
+                </div>
+              </div>
+                <div className="form-footer">
+                <span><i>*</i> Zorunlu alanlar</span>
+                <div>
+                  <button type="button" className="secondary-button print-button" disabled={!skuPreview.trim()} onClick={() => window.print()}><Printer size={14} /> Yazdırma önizlemesi</button>
+                  <button type="button" className="secondary-button" onClick={closeForm}>Vazgeç</button>
+                  <button type="submit" className="primary-button" disabled={isSaving}>
+                    {isSaving ? "Kaydediliyor..." : editingProduct ? "Değişiklikleri kaydet" : "Ürün kartı oluştur"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+      {movementMode && <StockMovementModal
+        mode={movementMode}
+        products={products}
+        productId={movementProductId}
+        type={movementType}
+        quantity={movementQuantity}
+        date={movementDate}
+        note={movementNote}
+        error={movementError}
+        bulkLines={bulkLines}
+        onProductChange={setMovementProductId}
+        onTypeChange={setMovementType}
+        onQuantityChange={setMovementQuantity}
+        onDateChange={setMovementDate}
+        onNoteChange={setMovementNote}
+        onBulkLinesChange={setBulkLines}
+        onSubmit={submitMovement}
+        onClose={() => setMovementMode(null)}
+      />}
+      {adjustingStock && <StockAdjustmentModal
+        product={adjustingStock.product}
+        currentQuantity={adjustingStock.quantity}
+        targetQuantity={stockTargetQuantity}
+        error={stockAdjustmentError}
+        onTargetQuantityChange={setStockTargetQuantity}
+        onSubmit={submitStockAdjustment}
+        onClose={() => setAdjustingStock(null)}
+      />}
+      {(isCreating || editingProduct) && skuPreview.trim() && <div className="barcode-print-sheet print-only-sheet" aria-hidden="true">
+        <BarcodeLabel sku={skuPreview} productName={namePreview} />
+      </div>}
+    </main>
+  );
+}
