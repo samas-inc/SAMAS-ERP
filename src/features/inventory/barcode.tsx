@@ -42,13 +42,26 @@ function BarcodePreview({ value }: { value: string }) {
   </svg>;
 }
 
-export function BarcodeLabel({ sku, productName }: { sku: string; productName: string }) {
+export function BarcodeLabel({
+  sku,
+  productName,
+  imageUrl,
+}: {
+  sku: string;
+  productName: string;
+  imageUrl?: string | null;
+}) {
   const inbound = barcodeValue("IN", sku);
   const outbound = barcodeValue("OUT", sku);
   const inboundCaption = barcodeCaption("IN", sku);
   const outboundCaption = barcodeCaption("OUT", sku);
-  return <div className="print-label">
-    <div className="print-barcode-section"><div className="barcode-heading-row"><span className="print-product-name" title={productName}>{productName || "Ürün adı"}</span><span className="heading-separator">-</span><strong>GİRİŞ</strong></div><BarcodePreview value={inbound} /><code>{inboundCaption}</code></div>
+  return <div className={`print-label${imageUrl ? " print-label-with-image" : ""}`}>
+    {imageUrl && <img className="print-product-image" src={imageUrl} alt="" />}
+    <div className="print-barcode-section">
+      <div className="barcode-heading-row"><span className="print-product-name" title={productName}>{productName || "Ürün adı"}</span><span className="heading-separator">-</span><strong>GİRİŞ</strong></div>
+      <BarcodePreview value={inbound} />
+      <code>{inboundCaption}</code>
+    </div>
     <div className="print-section-divider" aria-hidden="true" />
     <div className="print-barcode-section"><div className="barcode-heading-row"><span className="print-product-name" title={productName}>{productName || "Ürün adı"}</span><span className="heading-separator">-</span><strong>ÇIKIŞ</strong></div><BarcodePreview value={outbound} /><code>{outboundCaption}</code></div>
   </div>;

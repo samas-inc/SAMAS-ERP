@@ -49,6 +49,7 @@ export default function ProductCatalog() {
   const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [viewingProduct, setViewingProduct] = useState<Product | null>(null);
   const [skuPreview, setSkuPreview] = useState("");
   const [namePreview, setNamePreview] = useState("");
   const [imagePreview, setImagePreview] = useState("");
@@ -144,6 +145,9 @@ export default function ProductCatalog() {
     () => getStockLevels(filteredProducts, stockMovements),
     [filteredProducts, stockMovements],
   );
+  const viewingProductStock = viewingProduct
+    ? getStockLevels([viewingProduct], stockMovements)[0]
+    : null;
   const categoryCount = categories.length;
   const configuredPrices = products.filter((product) => product.salePriceCents !== null);
   const inboundMovementCount = stockMovements.filter((movement) => movement.type === "in").length;
@@ -406,7 +410,7 @@ export default function ProductCatalog() {
   };
 
   return (
-    <main className={`app-shell ${isCreating || editingProduct || movementMode || adjustingStock || productToArchive ? "modal-open" : ""}`}>
+    <main className={`app-shell ${isCreating || editingProduct || viewingProduct || movementMode || adjustingStock || productToArchive ? "modal-open" : ""}`}>
       <aside
         className={`sidebar ${isSidebarExpanded ? "is-expanded" : ""}`}
         onMouseEnter={() => setIsSidebarExpanded(true)}
@@ -484,7 +488,7 @@ export default function ProductCatalog() {
           {currentPage === "categories" && <section className="catalog-panel category-page-panel">
             <div className="catalog-heading"><div><h2>Kategori listesi <span className="table-count">{categories.length}</span></h2></div><span className="category-page-note">Tarayıcıda saklanır</span></div>
             {isAddingCategory && <div className="category-create-row"><label className="form-field"><span>Yeni kategori adı</span><input autoFocus maxLength={80} value={newCategoryName} onChange={(event) => { setNewCategoryName(event.target.value); setCategoryError(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCategory(); } }} placeholder="Örn. Elektronik" /></label><button type="button" className="primary-button" onClick={addCategory}><Plus size={15} /> Ekle</button><button type="button" className="secondary-button" onClick={() => { setIsAddingCategory(false); setCategoryError(""); }}>Vazgeç</button>{categoryError && <span className="category-form-error" role="alert">{categoryError}</span>}</div>}
-            {categories.length ? <div className="category-list">{categories.map((category) => <article className="category-list-row" key={category}><span className="category-list-icon"><Tags size={17} /></span><strong>{category}</strong><span>{products.filter((product) => product.category === category).length} ürün</span></article>)}</div> : <div className="overview-empty">Henüz kategori yok. İlk kategorinizi oluşturarak başlayın.</div>}
+            {categories.length ? <div className="category-list">{categories.map((category) => <a className="category-list-row category-list-link" key={category} href="#products" onClick={() => setCategoryFilter(category)} aria-label={`${category} kategorisindeki ürünleri görüntüle`}><span className="category-list-icon"><Tags size={17} /></span><strong>{category}</strong><span>{products.filter((product) => product.category === category).length} ürün</span></a>)}</div> : <div className="overview-empty">Henüz kategori yok. İlk kategorinizi oluşturarak başlayın.</div>}
           </section>}
 
           {currentPage === "movements" && <>
@@ -633,21 +637,35 @@ export default function ProductCatalog() {
             </div> : <div className="product-card-grid">
               {filteredStockLevels.map(({ product, quantity, status }) => (
                 <article className="visual-product-card" key={product.id}>
-                  <div className="visual-product-image">
-                    <span className="visual-product-image-fallback" aria-hidden="true">{product.name.trim().charAt(0).toLocaleUpperCase("tr-TR") || <Package size={28} />}</span>
-                    {product.imageUrl && <img src={product.imageUrl} alt={product.name} loading="lazy" decoding="async" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+                  <div
+                    className="visual-product-detail-trigger"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${product.name} ürün detaylarını görüntüle`}
+                    aria-haspopup="dialog"
+                    onClick={() => setViewingProduct(product)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setViewingProduct(product);
+                      }
+                    }}
+                  >
+                    <div className="visual-product-image">
+                      <span className="visual-product-image-fallback" aria-hidden="true">{product.name.trim().charAt(0).toLocaleUpperCase("tr-TR") || <Package size={28} />}</span>
+                      {product.imageUrl && <img src={product.imageUrl} alt="" loading="lazy" decoding="async" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+                    </div>
+                    <div className="visual-product-content">
+                      <div className="visual-product-heading">
+                        <div><h3 title={product.name}>{product.name}</h3></div>
+                        <span className={`stock-status-badge ${status}`}>{getStockStatusLabel(status)}</span>
+                      </div>
+                      <div className="visual-product-meta"><span>{product.category || "Kategorisiz"}</span><span>{quantity} {product.unit} stokta</span></div>
+                    </div>
                   </div>
-                  <div className="visual-product-content">
-                    <div className="visual-product-heading">
-                      <div><h3 title={product.name}>{product.name}</h3><span className="sku-code">{product.sku}</span></div>
-                      <span className={`stock-status-badge ${status}`}>{getStockStatusLabel(status)}</span>
-                    </div>
-                    <div className="visual-product-meta"><span>{product.category || "Kategorisiz"}</span><span>{quantity} {product.unit} stokta</span></div>
-                    <div className="visual-product-prices"><div><span>Alış</span><strong>{formatCurrency(product.costPriceCents)}</strong></div><div><span>Satış</span><strong>{formatCurrency(product.salePriceCents)}</strong></div></div>
-                    <div className="visual-product-actions">
-                      <button className="row-action" onClick={() => openProductEditor(product)} aria-label={`${product.name} ürününü düzenle`}>Düzenle</button>
-                      <button className="archive-action" onClick={() => setProductToArchive(product)} aria-label={`${product.name} ürününü arşivle`}><Archive size={15} /></button>
-                    </div>
+                  <div className="visual-product-actions">
+                    <button className="row-action" onClick={() => openProductEditor(product)} aria-label={`${product.name} ürününü düzenle`}>Düzenle</button>
+                    <button className="archive-action" onClick={() => setProductToArchive(product)} aria-label={`${product.name} ürününü arşivle`}><Archive size={15} /></button>
                   </div>
                 </article>
               ))}
@@ -660,12 +678,51 @@ export default function ProductCatalog() {
         </div>
       </section>
 
+      {viewingProduct && (
+        <ModalBackdrop onClose={() => setViewingProduct(null)}>
+          <section className="product-modal product-detail-modal" role="dialog" aria-modal="true" aria-labelledby="product-details-title">
+            <div className="modal-header">
+              <div>
+                <span className="modal-icon">
+                  {viewingProduct.imageUrl
+                    ? <img src={viewingProduct.imageUrl} alt="" />
+                    : <Package size={19} />}
+                </span>
+                <div>
+                  <h2 id="product-details-title">{viewingProduct.name}</h2>
+                  <p>Ürün detayları</p>
+                </div>
+              </div>
+              <button className="icon-button" onClick={() => setViewingProduct(null)} aria-label="Pencereyi kapat"><X size={19} /></button>
+            </div>
+            <div className="product-detail-content">
+              <div className="product-detail-image">
+                {viewingProduct.imageUrl
+                  ? <img src={viewingProduct.imageUrl} alt={viewingProduct.name} />
+                  : <Package size={42} aria-hidden="true" />}
+              </div>
+              <div className="product-detail-grid">
+                <div className="product-detail-field product-detail-sku"><span>Stok kodu</span><strong>{viewingProduct.sku}</strong></div>
+                <div className="product-detail-field"><span>Kategori</span><strong>{viewingProduct.category || "Kategorisiz"}</strong></div>
+                <div className="product-detail-field"><span>Stok miktarı</span><strong>{viewingProductStock?.quantity ?? 0} {viewingProduct.unit}</strong></div>
+                <div className="product-detail-field"><span>Stok durumu</span><strong>{getStockStatusLabel(viewingProductStock?.status ?? "out")}</strong></div>
+                <div className="product-detail-field"><span>Minimum stok seviyesi</span><strong>{viewingProduct.minimumStock} {viewingProduct.unit}</strong></div>
+                <div className="product-detail-field"><span>Alış fiyatı</span><strong>{formatCurrency(viewingProduct.costPriceCents)}</strong></div>
+                <div className="product-detail-field"><span>Satış fiyatı</span><strong>{formatCurrency(viewingProduct.salePriceCents)}</strong></div>
+                {viewingProduct.notes && <div className="product-detail-field product-detail-notes"><span>Açıklama</span><strong>{viewingProduct.notes}</strong></div>}
+              </div>
+            </div>
+          </section>
+        </ModalBackdrop>
+      )}
       {(isCreating || editingProduct) && (
         <ModalBackdrop onClose={closeForm}>
           <section className="product-modal" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
             <div className="modal-header">
               <div>
-                <span className="modal-icon"><Package size={19} /></span>
+                <span className="modal-icon">
+                  {imagePreview ? <img src={imagePreview} alt="" /> : <Package size={19} />}
+                </span>
                 <div>
                   <h2 id="product-modal-title">{editingProduct ? "Ürün kartını düzenle" : "Yeni ürün kartı"}</h2>
                 </div>
@@ -745,7 +802,7 @@ export default function ProductCatalog() {
                 </label>}
                 <div className="full-width label-preview-wrap">
                   <div className="label-preview-title"><strong>Tek etiket önizlemesi</strong><span>4 × 6 inç · giriş ve çıkış birlikte</span></div>
-                  {skuPreview.trim() ? <div className="live-print-preview"><BarcodeLabel sku={skuPreview} productName={namePreview} /></div> : <div className="barcode-empty">Stok kodu girildiğinde tek etiket önizlemesi burada görünür.</div>}
+                  {skuPreview.trim() ? <div className={`live-print-preview${imagePreview ? " live-print-preview-with-image" : ""}`}><BarcodeLabel sku={skuPreview} productName={namePreview} imageUrl={imagePreview || null} /></div> : <div className="barcode-empty">Stok kodu girildiğinde tek etiket önizlemesi burada görünür.</div>}
                 </div>
               </div>
                 <div className="form-footer">
@@ -797,7 +854,7 @@ export default function ProductCatalog() {
         onClose={() => setAdjustingStock(null)}
       />}
       {(isCreating || editingProduct) && skuPreview.trim() && <div className="barcode-print-sheet print-only-sheet" aria-hidden="true">
-        <BarcodeLabel sku={skuPreview} productName={namePreview} />
+        <BarcodeLabel sku={skuPreview} productName={namePreview} imageUrl={imagePreview || null} />
       </div>}
     </main>
   );
