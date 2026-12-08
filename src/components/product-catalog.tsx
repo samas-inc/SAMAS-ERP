@@ -24,7 +24,7 @@ import Image from "next/image";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { formatCurrency, Product } from "@/lib/products";
 import { BarcodeLabel } from "@/features/inventory/barcode";
-import { writeCategories, writeStockMovements } from "@/features/inventory/browser-storage";
+import { addCategory as addCategoryRequest, addMovements, updateMovement } from "@/features/inventory/inventory-service";
 import { archiveProductRequest, getErrorMessage, priceToInput, requestProducts, saveProductRequest, toProductInput } from "@/features/inventory/product-service";
 import { prepareProductImage, uploadProductImage } from "@/features/inventory/product-images";
 import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
@@ -33,7 +33,7 @@ import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
 import { StockStatusPage } from "@/features/inventory/stock-status-page";
 import { getStockLevels, getStockStatusLabel, StockLevel } from "@/features/inventory/stock-levels";
 import { InstallAppButton } from "@/features/pwa/install-app-button";
-import { useCategories, useStockMovements } from "@/features/inventory/use-inventory-storage";
+import { useInventory } from "@/features/inventory/use-inventory-storage";
 import { useCurrentPage } from "@/features/inventory/use-current-page";
 import { BulkMovementLine, ProductDraft, StockMovement } from "@/features/inventory/types";
 
@@ -53,12 +53,11 @@ export default function ProductCatalog() {
   const [namePreview, setNamePreview] = useState("");
   const [imagePreview, setImagePreview] = useState("");
   const [imageError, setImageError] = useState("");
-  const customCategories = useCategories();
+  const { categories: customCategories, movements: stockMovements } = useInventory();
   const [categoryPreview, setCategoryPreview] = useState("");
   const [isAddingCategory, setIsAddingCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [categoryError, setCategoryError] = useState("");
-  const stockMovements = useStockMovements();
   const [movementMode, setMovementMode] = useState<"in" | "out" | "bulk" | "edit" | null>(null);
   const [editingMovementId, setEditingMovementId] = useState("");
   const [movementProductId, setMovementProductId] = useState("");
@@ -79,18 +78,9 @@ export default function ProductCatalog() {
   const [isArchivingProduct, setIsArchivingProduct] = useState(false);
 
   useEffect(() => {
+    try { ["samas-erp-current-page", "samas-erp-product-view", "samas-erp-product-view-desktop", "samas-erp-product-view-mobile"].forEach((key) => window.localStorage.removeItem(key)); } catch { /* Local storage is optional. */ }
     const mobileQuery = window.matchMedia("(max-width: 680px)");
-    const syncProductView = () => {
-      const viewKey = mobileQuery.matches ? "samas-erp-product-view-mobile" : "samas-erp-product-view-desktop";
-      let savedView: string | null = null;
-      try {
-        savedView = window.localStorage.getItem(viewKey) ??
-          (mobileQuery.matches ? null : window.localStorage.getItem("samas-erp-product-view"));
-      } catch {
-        savedView = null;
-      }
-      setProductView(mobileQuery.matches ? "cards" : savedView === "table" || savedView === "cards" ? savedView : "table");
-    };
+    const syncProductView = () => setProductView(mobileQuery.matches ? "cards" : "table");
     syncProductView();
     mobileQuery.addEventListener("change", syncProductView);
 
@@ -105,6 +95,21 @@ export default function ProductCatalog() {
     return () => mobileQuery.removeEventListener("change", syncProductView);
   }, []);
 
+  useEffect(() => {
+    const checkVersion = async () => {
+      try {
+        const response = await fetch(`/api/version?t=${Date.now()}`, { cache: "no-store" });
+        if (!response.ok) return;
+        const data = await response.json() as { version?: string };
+        const current = process.env.NEXT_PUBLIC_APP_VERSION;
+        if (current && current !== "development" && data.version && data.version !== current) window.location.reload();
+      } catch { /* The current screen stays available while offline. */ }
+    };
+    const timer = window.setInterval(checkVersion, 30_000);
+    window.addEventListener("focus", checkVersion);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", checkVersion); };
+  }, []);
+
   function changeProductView(view: "table" | "cards") {
     const mobile = window.matchMedia("(max-width: 680px)").matches;
     if (mobile) {
@@ -112,11 +117,6 @@ export default function ProductCatalog() {
       return;
     }
     setProductView(view);
-    try {
-      window.localStorage.setItem("samas-erp-product-view-desktop", view);
-    } catch {
-      // The current selection still applies for this page when storage is unavailable.
-    }
   }
 
   const categories = useMemo(
@@ -158,7 +158,7 @@ export default function ProductCatalog() {
     reports: ["ANALİZ", "Raporlar", "Ürün kataloğundaki mevcut verilerin özeti."],
   } as const;
 
-  function addCategory() {
+  async function addCategory() {
     const name = newCategoryName.trim();
     if (!name) {
       setCategoryError("Kategori adı boş olamaz.");
@@ -168,12 +168,13 @@ export default function ProductCatalog() {
       setCategoryError("Bu kategori zaten mevcut.");
       return;
     }
-    const updated = [...customCategories, name];
-    writeCategories(updated);
-    setCategoryPreview(name);
-    setNewCategoryName("");
-    setCategoryError("");
-    setIsAddingCategory(false);
+    try {
+      await addCategoryRequest(name);
+      setCategoryPreview(name);
+      setNewCategoryName("");
+      setCategoryError("");
+      setIsAddingCategory(false);
+    } catch (error) { setCategoryError(getErrorMessage(error)); }
   }
 
   function localDateTimeValue(date = new Date()) {
@@ -203,11 +204,14 @@ export default function ProductCatalog() {
     setMovementMode("edit");
   }
 
-  function saveMovements(next: StockMovement[]) {
-    writeStockMovements(next);
+  async function saveMovements(next: StockMovement[], edit = false) {
+    try {
+      if (edit) await updateMovement(next[0]);
+      else await addMovements(next);
     setMovementMode(null);
     setEditingMovementId("");
     setMovementError("");
+    } catch (error) { setMovementError(getErrorMessage(error)); }
   }
 
   function openStockAdjustment(level: StockLevel) {
@@ -216,7 +220,7 @@ export default function ProductCatalog() {
     setStockAdjustmentError("");
   }
 
-  function submitStockAdjustment(event: FormEvent<HTMLFormElement>) {
+  async function submitStockAdjustment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const target = Number(stockTargetQuantity);
     if (!Number.isFinite(target) || target < 0) {
@@ -235,7 +239,7 @@ export default function ProductCatalog() {
         occurredAt: new Date().toISOString(),
         note: `Stok düzeltme · ${adjustingStock.quantity} → ${target}`,
       };
-      writeStockMovements([movement, ...stockMovements]);
+      try { await addMovements([movement]); } catch (error) { setStockAdjustmentError(getErrorMessage(error)); return; }
     }
     setAdjustingStock(null);
   }
@@ -253,7 +257,7 @@ export default function ProductCatalog() {
     setProductStockQuantity(String(quantity));
   }
 
-  function submitMovement(event: FormEvent<HTMLFormElement>) {
+  async function submitMovement(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!movementDate || !Number.isFinite(new Date(movementDate).getTime())) {
       setMovementError("Geçerli bir tarih ve saat seçin.");
@@ -267,7 +271,7 @@ export default function ProductCatalog() {
         return;
       }
       const created = bulkLines.map((line) => ({ id: crypto.randomUUID(), productId: line.productId, type: line.type, quantity: Number(line.quantity), occurredAt, note: movementNote.trim() }));
-      saveMovements([...created, ...stockMovements]);
+      await saveMovements(created);
       return;
     }
     const quantity = Number(movementQuantity);
@@ -276,7 +280,7 @@ export default function ProductCatalog() {
       return;
     }
     const movement: StockMovement = { id: editingMovementId || crypto.randomUUID(), productId: movementProductId, type: movementType, quantity, occurredAt, note: movementNote.trim() };
-    saveMovements(movementMode === "edit" ? stockMovements.map((item) => item.id === editingMovementId ? movement : item) : [movement, ...stockMovements]);
+    await saveMovements([movement], movementMode === "edit");
   }
 
   async function saveProduct(event: FormEvent<HTMLFormElement>) {
@@ -346,7 +350,7 @@ export default function ProductCatalog() {
             occurredAt: new Date().toISOString(),
             note: "Ürün kartından stok düzeltme",
           };
-          writeStockMovements([movement, ...stockMovements]);
+          await addMovements([movement]);
         }
       }
 

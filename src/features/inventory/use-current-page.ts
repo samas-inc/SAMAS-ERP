@@ -1,36 +1,23 @@
 import { useSyncExternalStore } from "react";
 import { InventoryPage } from "./types";
 
-const STORAGE_KEY = "samas-erp-current-page";
 const CHANGE_EVENT = "samas-erp-page-change";
-const PAGES: InventoryPage[] = ["overview", "products", "stock", "movements", "categories", "reports"];
-
-function subscribe(onChange: () => void) {
-  const onStorage = (event: StorageEvent) => { if (event.key === STORAGE_KEY || event.key === null) onChange(); };
-  window.addEventListener("storage", onStorage);
-  window.addEventListener(CHANGE_EVENT, onChange);
-  return () => {
-    window.removeEventListener("storage", onStorage);
-    window.removeEventListener(CHANGE_EVENT, onChange);
-  };
+const PAGES: InventoryPage[] = ["overview", "products", "stock", "categories", "movements", "reports"];
+function readPage(): InventoryPage {
+  const hash = window.location.hash.slice(1);
+  return PAGES.includes(hash as InventoryPage) ? hash as InventoryPage : "products";
 }
-
-function getSnapshot(): InventoryPage {
-  try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
-    return PAGES.includes(saved as InventoryPage) ? saved as InventoryPage : "products";
-  } catch { return "products"; }
+function subscribe(listener: () => void) {
+  window.addEventListener("hashchange", listener);
+  window.addEventListener(CHANGE_EVENT, listener);
+  return () => { window.removeEventListener("hashchange", listener); window.removeEventListener(CHANGE_EVENT, listener); };
 }
-
-function getServerSnapshot(): InventoryPage { return "products"; }
-
 export function useCurrentPage() {
-  const currentPage = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
-  function setCurrentPage(page: InventoryPage) {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, page);
-      window.dispatchEvent(new Event(CHANGE_EVENT));
-    } catch { /* The current page remains usable for this render. */ }
+  const page = useSyncExternalStore<InventoryPage>(subscribe, readPage, () => "products");
+  function setCurrentPage(nextPage: InventoryPage) {
+    if (!PAGES.includes(nextPage)) return;
+    if (window.location.hash !== `#${nextPage}`) window.history.replaceState(null, "", `#${nextPage}`);
+    window.dispatchEvent(new Event(CHANGE_EVENT));
   }
-  return [currentPage, setCurrentPage] as const;
+  return [page, setCurrentPage] as const;
 }

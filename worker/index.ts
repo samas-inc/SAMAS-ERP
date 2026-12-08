@@ -197,6 +197,55 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
     return json({ products: results.map(toProduct) }, 200, origin);
   }
 
+  if (url.pathname === "/api/inventory" && method === "GET") {
+    const [categoryRows, movementRows] = await Promise.all([
+      env.DB.prepare("SELECT name FROM categories ORDER BY name COLLATE NOCASE").all<{ name: string }>(),
+      env.DB.prepare("SELECT id, product_id, type, quantity, occurred_at, note FROM stock_movements ORDER BY occurred_at DESC").all<{ id: string; product_id: string; type: "in" | "out"; quantity: number; occurred_at: string; note: string }>(),
+    ]);
+    return json({ categories: categoryRows.results.map((row) => row.name), movements: movementRows.results.map((row) => ({ id: row.id, productId: row.product_id, type: row.type, quantity: row.quantity, occurredAt: row.occurred_at, note: row.note })) }, 200, origin);
+  }
+
+  if (url.pathname === "/api/categories" && method === "POST") {
+    const input = await request.json().catch(() => null) as { name?: unknown } | null;
+    const name = typeof input?.name === "string" ? input.name.trim() : "";
+    if (!name || name.length > 80) return json({ error: "Kategori adı 1–80 karakter olmalıdır." }, 400, origin);
+    const nameKey = name.toLocaleLowerCase("tr-TR");
+    try { await env.DB.prepare("INSERT INTO categories (id, name, name_key, created_at) VALUES (?, ?, ?, ?)").bind(crypto.randomUUID(), name, nameKey, new Date().toISOString()).run(); }
+    catch (error) { if (error instanceof Error && error.message.toLowerCase().includes("unique")) return json({ error: "Bu kategori zaten mevcut." }, 409, origin); throw error; }
+    return json({ created: true }, 201, origin);
+  }
+
+  if ((url.pathname === "/api/stock-movements" || url.pathname === "/api/inventory/import-local") && method === "POST") {
+    const body = await request.json().catch(() => null) as { movements?: unknown; categories?: unknown } | null;
+    const rawMovements = Array.isArray(body?.movements) ? body.movements : [];
+    const rawCategories = Array.isArray(body?.categories) ? body.categories : [];
+    if (rawMovements.length > 5000 || rawCategories.length > 500) return json({ error: "Tek seferde çok fazla kayıt gönderildi." }, 413, origin);
+    const movements = rawMovements.filter((v): v is { id: string; productId: string; type: "in" | "out"; quantity: number; occurredAt: string; note: string } => {
+      if (!v || typeof v !== "object") return false;
+      const m = v as Record<string, unknown>;
+      return typeof m.id === "string" && /^[0-9a-f-]{36}$/i.test(m.id) && typeof m.productId === "string" && /^[0-9a-f-]{36}$/i.test(m.productId) && (m.type === "in" || m.type === "out") && typeof m.quantity === "number" && Number.isFinite(m.quantity) && m.quantity > 0 && typeof m.occurredAt === "string" && Number.isFinite(Date.parse(m.occurredAt)) && typeof m.note === "string" && m.note.length <= 240;
+    });
+    if (movements.length !== rawMovements.length) return json({ error: "Stok hareketlerinden biri geçersiz." }, 400, origin);
+    const categories = rawCategories.filter((v): v is string => typeof v === "string" && v.trim().length > 0 && v.trim().length <= 80).map((name) => name.trim());
+    if (categories.length !== rawCategories.length) return json({ error: "Kategori kayıtlarından biri geçersiz." }, 400, origin);
+    const now = new Date().toISOString();
+    const statements = [
+      ...categories.map((name) => env.DB.prepare("INSERT OR IGNORE INTO categories (id, name, name_key, created_at) VALUES (?, ?, ?, ?)").bind(crypto.randomUUID(), name, name.toLocaleLowerCase("tr-TR"), now)),
+      ...movements.map((m) => env.DB.prepare("INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at) SELECT ?, id, ?, ?, ?, ?, ?, ? FROM products WHERE id = ?").bind(m.id, m.type, m.quantity, m.occurredAt, m.note, now, now, m.productId)),
+    ];
+    if (statements.length) await env.DB.batch(statements);
+    return json({ imported: true }, 201, origin);
+  }
+
+  const movementMatch = url.pathname.match(/^\/api\/stock-movements\/([0-9a-f-]{36})$/i);
+  if (movementMatch && method === "PUT") {
+    const m = await request.json().catch(() => null) as Record<string, unknown> | null;
+    if (!m || typeof m.productId !== "string" || !/^[0-9a-f-]{36}$/i.test(m.productId) || (m.type !== "in" && m.type !== "out") || typeof m.quantity !== "number" || !Number.isFinite(m.quantity) || m.quantity <= 0 || typeof m.occurredAt !== "string" || !Number.isFinite(Date.parse(m.occurredAt)) || typeof m.note !== "string" || m.note.length > 240) return json({ error: "Stok hareketi bilgileri geçersiz." }, 400, origin);
+    const result = await env.DB.prepare("UPDATE stock_movements SET product_id = ?, type = ?, quantity = ?, occurred_at = ?, note = ?, updated_at = ? WHERE id = ?").bind(m.productId, m.type, m.quantity, m.occurredAt, m.note, new Date().toISOString(), movementMatch[1]).run();
+    if (!result.meta.changes) return json({ error: "Stok hareketi bulunamadı." }, 404, origin);
+    return json({ updated: true }, 200, origin);
+  }
+
   if (url.pathname === "/api/products" && method === "POST") {
     const input = await parseInput(request);
     if (typeof input === "string") return json({ error: input }, 400, origin);

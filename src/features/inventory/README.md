@@ -6,8 +6,8 @@ Envanter ekranı bu klasördeki iş katmanlarını kullanır. `components/produc
 
 - `types.ts`: envanterin ortak veri tipleri.
 - `product-service.ts`: ürün API istekleri, form dönüşümü ve hata ayrıştırma. API adresi ve ürün sözleşmesi `src/lib/products.ts` ile tanımlıdır.
-- `browser-storage.ts`: yerel depolama anahtarları, kayıt doğrulama ve değişiklik bildirimleri.
-- `use-inventory-storage.ts`: yerel kategori/hareket verisini SSR uyumlu React store olarak sunar.
+- `inventory-service.ts`: Cloudflare D1 envanter API'si, eski yerel kayıtların bir defalık aktarımı ve yenileme bildirimleri.
+- `use-inventory-storage.ts`: D1 kategori/hareket verisini arayüze sunar ve diğer istemcilerle eşitlemek için periyodik yeniler.
 - `barcode.tsx`: barkod değerlerini ve yazdırma etiketini üretir.
 - `stock-movement-modal.tsx`: tekli ve toplu stok hareketi form arayüzü.
 - `stock-levels.ts`: hareketlerden mevcut stok miktarını ve kritik stok durumunu hesaplar.
@@ -17,7 +17,7 @@ Envanter ekranı bu klasördeki iş katmanlarını kullanır. `components/produc
 
 - Yeni envanter ekranları `src/features/inventory/` altında ayrı görünüm bileşenleri olarak eklenir.
 - Ürün istekleri bileşenlerden doğrudan `fetch` edilmez; `product-service.ts` üzerinden yapılır.
-- Tarayıcı saklama kuralları ve doğrulaması `browser-storage.ts` içinde kalır. Kalıcı backend eklendiğinde ekranların depolama ayrıntısını bilmemesi için bu sınır korunur.
+- Kalıcı envanter verisi Cloudflare D1'de tutulur. Sayfa konumu URL parçasında saklanır; iş verisi yerel depolamaya yazılmaz.
 - Barkod biçimi veya etiket ölçüsü değişiklikleri `barcode.tsx` ve yazdırma stillerinde tutulur; ürün formu barkod kodlamasını üstlenmez.
 - Stok miktarı hareketlerden türetilir. Manuel stok düzeltmesi de fark kadar giriş/çıkış hareketi üretir; geçmiş kayıtların üstüne yazılmaz.
 - Ürün görseli şu an yalnızca tarayıcı oturum belleğinde geçici URL olarak tutulur; bu modül backend'e ya da GitHub'a dosya yüklemez.
