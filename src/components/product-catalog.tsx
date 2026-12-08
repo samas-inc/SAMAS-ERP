@@ -29,6 +29,7 @@ import { archiveProductRequest, getErrorMessage, priceToInput, requestProducts, 
 import { prepareProductImage, uploadProductImage } from "@/features/inventory/product-images";
 import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
 import { StockAdjustmentModal } from "@/features/inventory/stock-adjustment-modal";
+import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
 import { StockStatusPage } from "@/features/inventory/stock-status-page";
 import { getStockLevels, getStockStatusLabel, StockLevel } from "@/features/inventory/stock-levels";
 import { InstallAppButton } from "@/features/pwa/install-app-button";
@@ -73,6 +74,8 @@ export default function ProductCatalog() {
   const [isCreating, setIsCreating] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isPreparingImage, setIsPreparingImage] = useState(false);
+  const [productToArchive, setProductToArchive] = useState<Product | null>(null);
+  const [isArchivingProduct, setIsArchivingProduct] = useState(false);
 
   useEffect(() => {
     const savedView = window.localStorage.getItem("samas-erp-product-view");
@@ -307,11 +310,10 @@ export default function ProductCatalog() {
     }
   }
 
-  async function archiveProduct(product: Product) {
-    if (!window.confirm(`"${product.name}" ürününü arşivlemek istiyor musunuz?`)) {
-      return;
-    }
-
+  async function archiveProduct() {
+    if (!productToArchive || isArchivingProduct) return;
+    const product = productToArchive;
+    setIsArchivingProduct(true);
     setError("");
     setNotice("");
 
@@ -321,9 +323,13 @@ export default function ProductCatalog() {
       setProducts((current) =>
         current.filter((currentProduct) => currentProduct.id !== product.id),
       );
+      setProductToArchive(null);
       setNotice("Ürün kartı arşivlendi.");
     } catch (requestError) {
       setError(getErrorMessage(requestError));
+      setProductToArchive(null);
+    } finally {
+      setIsArchivingProduct(false);
     }
   }
 
@@ -339,7 +345,7 @@ export default function ProductCatalog() {
   };
 
   return (
-    <main className={`app-shell ${isCreating || editingProduct || movementMode || adjustingStock ? "modal-open" : ""}`}>
+    <main className={`app-shell ${isCreating || editingProduct || movementMode || adjustingStock || productToArchive ? "modal-open" : ""}`}>
       <aside
         className={`sidebar ${isSidebarExpanded ? "is-expanded" : ""}`}
         onMouseEnter={() => setIsSidebarExpanded(true)}
@@ -551,7 +557,7 @@ export default function ProductCatalog() {
                             <button className="row-action" onClick={() => { setError(""); setNotice(""); setEditingProduct(product); setSkuPreview(product.sku); setNamePreview(product.name); setImagePreview(product.imageUrl ?? ""); setImageError(""); setCategoryPreview(product.category); }} aria-label={`${product.name} ürününü düzenle`}>
                               Düzenle
                             </button>
-                            <button className="archive-action" onClick={() => archiveProduct(product)} aria-label={`${product.name} ürününü arşivle`}>
+                            <button className="archive-action" onClick={() => setProductToArchive(product)} aria-label={`${product.name} ürününü arşivle`}>
                               <Archive size={15} />
                             </button>
                           </div>
@@ -575,7 +581,7 @@ export default function ProductCatalog() {
                     <div className="visual-product-prices"><div><span>Alış</span><strong>{formatCurrency(product.costPriceCents)}</strong></div><div><span>Satış</span><strong>{formatCurrency(product.salePriceCents)}</strong></div></div>
                     <div className="visual-product-actions">
                       <button className="row-action" onClick={() => { setError(""); setNotice(""); setEditingProduct(product); setSkuPreview(product.sku); setNamePreview(product.name); setImagePreview(product.imageUrl ?? ""); setImageError(""); setCategoryPreview(product.category); }} aria-label={`${product.name} ürününü düzenle`}>Düzenle</button>
-                      <button className="archive-action" onClick={() => archiveProduct(product)} aria-label={`${product.name} ürününü arşivle`}><Archive size={15} /></button>
+                      <button className="archive-action" onClick={() => setProductToArchive(product)} aria-label={`${product.name} ürününü arşivle`}><Archive size={15} /></button>
                     </div>
                   </div>
                 </article>
@@ -590,7 +596,7 @@ export default function ProductCatalog() {
       </section>
 
       {(isCreating || editingProduct) && (
-        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeForm(); }}>
+        <ModalBackdrop onClose={closeForm}>
           <section className="product-modal" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
             <div className="modal-header">
               <div>
@@ -684,8 +690,14 @@ export default function ProductCatalog() {
               </div>
             </form>
           </section>
-        </div>
+        </ModalBackdrop>
       )}
+      {productToArchive && <ModalBackdrop onClose={() => { if (!isArchivingProduct) setProductToArchive(null); }}>
+        <section className="product-modal confirmation-modal" role="alertdialog" aria-modal="true" aria-labelledby="archive-product-title" aria-describedby="archive-product-message">
+          <div className="modal-header"><div><span className="modal-icon"><Archive size={19} /></span><div><h2 id="archive-product-title">Ürün arşivlensin mi?</h2></div></div><button type="button" className="icon-button" onClick={() => setProductToArchive(null)} disabled={isArchivingProduct} aria-label="Pencereyi kapat"><X size={19} /></button></div>
+          <div className="confirmation-content"><p id="archive-product-message"><strong>{productToArchive.name}</strong> ürün kartı arşive taşınacak.</p><div className="form-footer"><div><button type="button" className="secondary-button" onClick={() => setProductToArchive(null)} disabled={isArchivingProduct}>Vazgeç</button><button type="button" className="danger-button" onClick={() => void archiveProduct()} disabled={isArchivingProduct}>{isArchivingProduct ? "Arşivleniyor..." : "Arşivle"}</button></div></div></div>
+        </section>
+      </ModalBackdrop>}
       {movementMode && <StockMovementModal
         mode={movementMode}
         products={products}

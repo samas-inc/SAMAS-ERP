@@ -1,6 +1,7 @@
 import { FormEvent } from "react";
 import { Boxes, X } from "lucide-react";
 import { Product } from "@/lib/products";
+import { ModalBackdrop } from "./modal-backdrop";
 
 type StockAdjustmentModalProps = {
   product: Product;
@@ -15,7 +16,7 @@ type StockAdjustmentModalProps = {
 export function StockAdjustmentModal({
   product, currentQuantity, targetQuantity, error, onTargetQuantityChange, onSubmit, onClose,
 }: StockAdjustmentModalProps) {
-  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+  return <ModalBackdrop onClose={onClose}>
     <section className="product-modal stock-adjustment-modal" role="dialog" aria-modal="true" aria-labelledby="stock-adjustment-title">
       <div className="modal-header">
         <div><span className="modal-icon"><Boxes size={19} /></span><div><h2 id="stock-adjustment-title">Stok düzenle</h2><p>{product.name} · {product.sku}</p></div></div>
@@ -28,5 +29,5 @@ export function StockAdjustmentModal({
         <div className="form-footer"><div><button type="button" className="secondary-button" onClick={onClose}>Vazgeç</button><button type="submit" className="primary-button">Stoku kaydet</button></div></div>
       </form>
     </section>
-  </div>;
+  </ModalBackdrop>;
 }

@@ -273,6 +273,14 @@ h1, h2 { font-family: var(--font-heading); }
 .form-footer > div { display: flex; gap: 8px; }
 .secondary-button { display: inline-flex; min-height: 37px; align-items: center; justify-content: center; padding: 0 12px; color: #c3c5d2; background: rgb(255 255 255 / 4%); border: 1px solid rgb(255 255 255 / 10%); border-radius: 7px; font-size: 10px; }
 .secondary-button:hover { background: rgb(255 255 255 / 8%); }
+.danger-button { display: inline-flex; min-height: 37px; align-items: center; justify-content: center; padding: 0 13px; color: #fff0ef; background: rgb(190 66 75 / 26%); border: 1px solid rgb(240 117 123 / 28%); border-radius: 7px; font-size: 10px; font-weight: 600; transition: background .15s ease, border-color .15s ease; }
+.danger-button:hover:not(:disabled) { background: rgb(190 66 75 / 42%); border-color: rgb(240 117 123 / 48%); }
+.danger-button:disabled { cursor: wait; opacity: .68; }
+.confirmation-modal { width: min(420px, 100%); }
+.confirmation-content { padding: 18px 21px 0; }
+.confirmation-content p { color: #aeb3c3; font-size: 11px; line-height: 1.65; }
+.confirmation-content p strong { color: #f0eff9; }
+.confirmation-content .form-footer { margin-right: -21px; margin-left: -21px; }
 .form-footer .primary-button { min-height: 37px; font-size: 10px; }
 
 @media (max-width: 1000px) {

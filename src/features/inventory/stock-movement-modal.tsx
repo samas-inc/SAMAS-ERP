@@ -1,6 +1,7 @@
 import { FormEvent } from "react";
 import { ClipboardList, Plus, X } from "lucide-react";
 import { Product } from "@/lib/products";
+import { ModalBackdrop } from "./modal-backdrop";
 import { BulkMovementLine } from "./types";
 
 type MovementMode = "in" | "out" | "bulk" | "edit" | null;
@@ -32,7 +33,7 @@ export function StockMovementModal({
 }: StockMovementModalProps) {
   const title = mode === "bulk" ? "Toplu hareket" : mode === "edit" ? "Hareketi düzenle" : mode === "in" ? "Giriş" : "Çıkış";
 
-  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+  return <ModalBackdrop onClose={onClose}>
     <section className="product-modal movement-modal" role="dialog" aria-modal="true" aria-labelledby="movement-modal-title">
       <div className="modal-header"><div><span className="modal-icon"><ClipboardList size={19} /></span><div><h2 id="movement-modal-title">{title}</h2></div></div><button type="button" className="icon-button" onClick={onClose} aria-label="Pencereyi kapat"><X size={19} /></button></div>
       <form className="product-form movement-form" onSubmit={onSubmit}>
@@ -57,6 +58,6 @@ export function StockMovementModal({
         <div className="form-footer"><div><button type="button" className="secondary-button" onClick={onClose}>Vazgeç</button><button type="submit" className="primary-button">Kaydet</button></div></div>
       </form>
     </section>
-  </div>;
+  </ModalBackdrop>;
 }
 
