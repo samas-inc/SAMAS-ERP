@@ -79,8 +79,20 @@ export default function ProductCatalog() {
   const [isArchivingProduct, setIsArchivingProduct] = useState(false);
 
   useEffect(() => {
-    const savedView = window.localStorage.getItem("samas-erp-product-view");
-    if (savedView === "table" || savedView === "cards") setProductView(savedView);
+    const mobileQuery = window.matchMedia("(max-width: 680px)");
+    const syncProductView = () => {
+      const viewKey = mobileQuery.matches ? "samas-erp-product-view-mobile" : "samas-erp-product-view-desktop";
+      let savedView: string | null = null;
+      try {
+        savedView = window.localStorage.getItem(viewKey) ??
+          (mobileQuery.matches ? null : window.localStorage.getItem("samas-erp-product-view"));
+      } catch {
+        savedView = null;
+      }
+      setProductView(savedView === "table" || savedView === "cards" ? savedView : mobileQuery.matches ? "cards" : "table");
+    };
+    syncProductView();
+    mobileQuery.addEventListener("change", syncProductView);
 
     requestProducts()
       .then((loadedProducts) => {
@@ -90,11 +102,17 @@ export default function ProductCatalog() {
         setError(getErrorMessage(requestError));
       })
       .finally(() => setIsLoading(false));
+    return () => mobileQuery.removeEventListener("change", syncProductView);
   }, []);
 
   function changeProductView(view: "table" | "cards") {
     setProductView(view);
-    window.localStorage.setItem("samas-erp-product-view", view);
+    const mobile = window.matchMedia("(max-width: 680px)").matches;
+    try {
+      window.localStorage.setItem(mobile ? "samas-erp-product-view-mobile" : "samas-erp-product-view-desktop", view);
+    } catch {
+      // The current selection still applies for this page when storage is unavailable.
+    }
   }
 
   const categories = useMemo(
@@ -571,7 +589,10 @@ export default function ProductCatalog() {
                       <tr key={product.id}>
                         <td>
                           <div className="product-name-cell">
-                            <span className="product-avatar">{product.imageUrl ? <img src={product.imageUrl} alt="" /> : product.name.trim().charAt(0).toLocaleUpperCase("tr-TR")}</span>
+                            <span className="product-avatar">
+                              <span className="product-avatar-fallback" aria-hidden="true">{product.name.trim().charAt(0).toLocaleUpperCase("tr-TR")}</span>
+                              {product.imageUrl && <img src={product.imageUrl} alt="" loading="lazy" decoding="async" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+                            </span>
                             <span className="product-name-details">
                               <strong>{product.name}</strong>
                               <span className="product-stock-summary">
@@ -605,7 +626,8 @@ export default function ProductCatalog() {
               {filteredStockLevels.map(({ product, quantity, status }) => (
                 <article className="visual-product-card" key={product.id}>
                   <div className="visual-product-image">
-                    {product.imageUrl ? <img src={product.imageUrl} alt={product.name} /> : <span>{product.name.trim().charAt(0).toLocaleUpperCase("tr-TR") || <Package size={28} />}</span>}
+                    <span className="visual-product-image-fallback" aria-hidden="true">{product.name.trim().charAt(0).toLocaleUpperCase("tr-TR") || <Package size={28} />}</span>
+                    {product.imageUrl && <img src={product.imageUrl} alt={product.name} loading="lazy" decoding="async" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
                   </div>
                   <div className="visual-product-content">
                     <div className="visual-product-heading">
