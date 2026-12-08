@@ -32,18 +32,22 @@ API'si herkese açık bir Cloudflare URL'si oluşturmaz.
 Yerel, geçici D1 kullanmak için `remote = true` satırını kaldırıp
 `npm run d1:migrate:local` komutunu uygulayın.
 
-Kategori, stok hareketi ve ürün görseli verileri şu an tarayıcıda/oturumda
-tutuluyor; yalnızca ürün kartları D1'e yazılıyor.
+Kategori ve stok hareketi verileri tarayıcıda tutulur. Ürün kartları ve görsel
+adresleri Cloudflare D1'e yazılır; yeni ürün görselleri GitHub deposunda saklanır.
 
 ## Yayına alma
 
 Üretim girişi için Vercel'de `PANEL_USERNAME`, `PANEL_PASSWORD`, `SESSION_SECRET`
-ve `CLOUDFLARE_API_URL` ortam değişkenlerini tanımlayın. Aynı güçlü `SESSION_SECRET`
+`CLOUDFLARE_API_URL` ve `GITHUB_CONTENTS_TOKEN` ortam değişkenlerini tanımlayın.
+`GITHUB_CONTENTS_TOKEN`, yalnızca `samas-inc/SAMAS-ERP` deposu için Contents okuma/yazma
+izni olan bir fine-grained token olmalıdır. Aynı güçlü `SESSION_SECRET`
 değerini Cloudflare Worker secret'ı olarak da ayarlayın (`npx wrangler secret put
 SESSION_SECRET`). Ardından `npm run deploy:api` ile Worker'ı yayınlayın ve Worker'ın
 `workers.dev` URL'sini Vercel'deki `CLOUDFLARE_API_URL` olarak girip frontend'i
 yeniden dağıtın. Worker ürün isteklerinde Vercel sunucusunun imzaladığı oturumu
 doğrular; tarayıcı API anahtarını veya imzalama anahtarını görmez.
+Yüklenen görseller `public/product-images` altına commit edilir ve herkese açık
+GitHub deposunda yayınlanır; bu commitler Vercel üretim dağıtımını da tetikleyebilir.
 
 Worker istekleri doğrular; stok kodları büyük/küçük harfe duyarsız ve benzersizdir.
 Ürün silme işlemi kaydı fiziksel olarak silmez, arşivler. Böylece ileride stok

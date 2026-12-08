@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Boxes, Search } from "lucide-react";
 import { Product } from "@/lib/products";
-import { StockLevel, getStockLevels } from "./stock-levels";
+import { StockLevel, getStockLevels, getStockStatusLabel } from "./stock-levels";
 import { StockMovement } from "./types";
 
 type StockStatusPageProps = {
@@ -36,6 +36,6 @@ export function StockStatusPage({ products, movements, isLoading, onAdjust }: St
 }
 
 function StockRow({ level, onAdjust }: { level: StockLevel; onAdjust: (level: StockLevel) => void }) {
-  const statusText = level.status === "out" ? "Stokta yok" : level.status === "low" ? "Kritik" : "Normal";
+  const statusText = getStockStatusLabel(level.status);
   return <tr><td><div className="movement-product-cell"><strong>{level.product.name}</strong></div></td><td><span className="sku-code">{level.product.sku}</span></td><td>{level.product.category || <span className="muted-cell">—</span>}</td><td><strong className="stock-quantity">{level.quantity}</strong> <span className="muted-cell">{level.product.unit}</span></td><td>{level.product.minimumStock} <span className="muted-cell">{level.product.unit}</span></td><td><span className={`stock-status-badge ${level.status}`}>{statusText}</span></td><td><button className="row-action" onClick={() => onAdjust(level)}>Düzenle</button></td></tr>;
 }

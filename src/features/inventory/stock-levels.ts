@@ -7,6 +7,12 @@ export type StockLevel = {
   status: "out" | "low" | "normal";
 };
 
+export function getStockStatusLabel(status: StockLevel["status"]) {
+  if (status === "out") return "Stokta yok";
+  if (status === "low") return "Kritik";
+  return "Normal";
+}
+
 export function getStockLevels(products: Product[], movements: StockMovement[]): StockLevel[] {
   const quantities = new Map(products.map((product) => [product.id, 0]));
   for (const movement of movements) {

@@ -11,6 +11,7 @@ export function toProductInput(draft: ProductDraft): ProductInput {
     sku: draft.sku.trim(), name: draft.name.trim(), category: draft.category.trim(), unit: draft.unit.trim(),
     costPriceCents: cents(draft.costPrice), salePriceCents: cents(draft.salePrice),
     minimumStock: Number(draft.minimumStock), notes: draft.notes.trim(),
+    imageUrl: null,
   };
 }
 

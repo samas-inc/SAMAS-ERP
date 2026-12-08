@@ -9,7 +9,9 @@ import {
   ChevronDown,
   ClipboardList,
   ImagePlus,
+  LayoutGrid,
   LayoutDashboard,
+  List,
   Package,
   Plus,
   Printer,
@@ -24,10 +26,11 @@ import { formatCurrency, Product } from "@/lib/products";
 import { BarcodeLabel } from "@/features/inventory/barcode";
 import { writeCategories, writeStockMovements } from "@/features/inventory/browser-storage";
 import { archiveProductRequest, getErrorMessage, priceToInput, requestProducts, saveProductRequest, toProductInput } from "@/features/inventory/product-service";
+import { prepareProductImage, uploadProductImage } from "@/features/inventory/product-images";
 import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
 import { StockAdjustmentModal } from "@/features/inventory/stock-adjustment-modal";
 import { StockStatusPage } from "@/features/inventory/stock-status-page";
-import { StockLevel } from "@/features/inventory/stock-levels";
+import { getStockLevels, getStockStatusLabel, StockLevel } from "@/features/inventory/stock-levels";
 import { InstallAppButton } from "@/features/pwa/install-app-button";
 import { useCategories, useStockMovements } from "@/features/inventory/use-inventory-storage";
 import { useCurrentPage } from "@/features/inventory/use-current-page";
@@ -39,6 +42,7 @@ export default function ProductCatalog() {
   const [products, setProducts] = useState<Product[]>([]);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("Tüm kategoriler");
+  const [productView, setProductView] = useState<"table" | "cards">("table");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
   const [formError, setFormError] = useState("");
@@ -47,7 +51,6 @@ export default function ProductCatalog() {
   const [skuPreview, setSkuPreview] = useState("");
   const [namePreview, setNamePreview] = useState("");
   const [imagePreview, setImagePreview] = useState("");
-  const [productImages, setProductImages] = useState<Record<string, string>>({});
   const [imageError, setImageError] = useState("");
   const customCategories = useCategories();
   const [categoryPreview, setCategoryPreview] = useState("");
@@ -69,8 +72,12 @@ export default function ProductCatalog() {
   const [stockAdjustmentError, setStockAdjustmentError] = useState("");
   const [isCreating, setIsCreating] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isPreparingImage, setIsPreparingImage] = useState(false);
 
   useEffect(() => {
+    const savedView = window.localStorage.getItem("samas-erp-product-view");
+    if (savedView === "table" || savedView === "cards") setProductView(savedView);
+
     requestProducts()
       .then((loadedProducts) => {
         setProducts(loadedProducts);
@@ -80,6 +87,11 @@ export default function ProductCatalog() {
       })
       .finally(() => setIsLoading(false));
   }, []);
+
+  function changeProductView(view: "table" | "cards") {
+    setProductView(view);
+    window.localStorage.setItem("samas-erp-product-view", view);
+  }
 
   const categories = useMemo(
     () => [...new Set([...products.map((product) => product.category).filter(Boolean), ...customCategories])],
@@ -102,6 +114,10 @@ export default function ProductCatalog() {
       return matchesCategory && matchesQuery;
     });
   }, [categoryFilter, products, search]);
+  const filteredStockLevels = useMemo(
+    () => getStockLevels(filteredProducts, stockMovements),
+    [filteredProducts, stockMovements],
+  );
   const categoryCount = categories.length;
   const configuredPrices = products.filter((product) => product.salePriceCents !== null);
   const inboundMovementCount = stockMovements.filter((movement) => movement.type === "in").length;
@@ -237,7 +253,7 @@ export default function ProductCatalog() {
       minimumStock: String(formData.get("minimumStock") ?? "0"),
       notes: editingProduct?.notes ?? "",
     };
-    const input = toProductInput(draft);
+    const input = { ...toProductInput(draft), imageUrl: editingProduct?.imageUrl ?? null };
 
     if (!input.sku || !input.name || !input.unit) {
       setFormError("Stok kodu, ürün adı ve birim zorunludur.");
@@ -259,9 +275,21 @@ export default function ProductCatalog() {
 
     try {
       const isEditing = editingProduct !== null;
-      const savedProduct = await saveProductRequest(editingProduct?.id ?? null, input);
+      let savedProduct = await saveProductRequest(editingProduct?.id ?? null, input);
+      if (imagePreview.startsWith("data:image/webp;base64,")) {
+        try {
+          const imageUrl = await uploadProductImage(savedProduct.id, imagePreview);
+          savedProduct = await saveProductRequest(savedProduct.id, { ...input, imageUrl });
+        } catch (imageUploadError) {
+          setProducts((current) => editingProduct
+            ? current.map((product) => product.id === savedProduct.id ? savedProduct : product)
+            : [savedProduct, ...current]);
+          setEditingProduct(savedProduct);
+          setIsCreating(false);
+          throw imageUploadError;
+        }
+      }
 
-      if (imagePreview) setProductImages((current) => ({ ...current, [savedProduct.id]: imagePreview }));
       setProducts((current) =>
         isEditing
           ? current.map((product) =>
@@ -384,9 +412,6 @@ export default function ProductCatalog() {
               <article className="summary-card"><span className="summary-icon green"><ArrowUpRight size={18} /></span><span>Satış fiyatı tanımlı</span><strong>{isLoading ? "—" : configuredPrices.length}</strong><small>Fiyatı girilmiş ürün</small></article>
               <article className="summary-card"><span className="summary-icon amber"><ChartNoAxesCombined size={18} /></span><span>Birim fiyat toplamı</span><strong>{isLoading ? "—" : formatCurrency(catalogValue)}</strong><small>Adetlerle çarpılmamış katalog tutarı</small></article>
             </section>
-            <section className="catalog-panel overview-panel"><div className="catalog-heading"><h2>Son eklenen ürünler</h2><button className="text-button" onClick={() => setCurrentPage("products")}>Ürün listesine git <ArrowUpRight size={14} /></button></div>
-              {products.length ? <div className="recent-list">{products.slice(0, 5).map((product) => <div className="recent-row" key={product.id}><span className="product-avatar">{product.name.trim().charAt(0).toLocaleUpperCase("tr-TR")}</span><span><strong>{product.name}</strong><small>{product.sku} · {product.category || "Kategorisiz"}</small></span><b>{formatCurrency(product.salePriceCents)}</b></div>)}</div> : <div className="overview-empty">{isLoading ? "Ürünler yükleniyor..." : "Henüz ürün yok. İlk ürün kartını oluşturarak başlayın."} {!isLoading && <button className="text-button" onClick={() => { setCurrentPage("products"); setSkuPreview(""); setIsCreating(true); }}>Ürün ekle <Plus size={14} /></button>}</div>}
-            </section>
           </>}
 
           {currentPage === "categories" && <section className="catalog-panel category-page-panel">
@@ -455,6 +480,14 @@ export default function ProductCatalog() {
                 </select>
                 <ChevronDown size={15} />
               </label>
+              <div className="product-view-switch" role="group" aria-label="Ürün görünümü">
+                <button type="button" className={productView === "table" ? "active" : ""} onClick={() => changeProductView("table")} aria-pressed={productView === "table"} aria-label="Liste görünümü" title="Liste görünümü">
+                  <List size={15} /><span>Liste</span>
+                </button>
+                <button type="button" className={productView === "cards" ? "active" : ""} onClick={() => changeProductView("cards")} aria-pressed={productView === "cards"} aria-label="Görselli kart görünümü" title="Görselli kart görünümü">
+                  <LayoutGrid size={15} /><span>Kartlar</span>
+                </button>
+              </div>
             </div>
 
             {(error || notice) && (
@@ -471,7 +504,14 @@ export default function ProductCatalog() {
               </div>
             )}
 
-            <div className="table-scroll">
+            {isLoading ? <div className="product-view-state">Ürünler yükleniyor...</div> : filteredProducts.length === 0 ? (
+              <div className="empty-state product-empty-state">
+                <span className="empty-icon"><Package size={21} /></span>
+                <strong>{products.length === 0 ? "Henüz ürün kartı yok" : "Aramanızla eşleşen ürün bulunamadı"}</strong>
+                <span>{products.length === 0 ? "İlk ürün kartınızı oluşturarak başlayın." : "Farklı bir arama veya kategori deneyin."}</span>
+                {products.length === 0 && <button className="text-button" onClick={() => { setSkuPreview(""); setNamePreview(""); setImagePreview(""); setImageError(""); setIsCreating(true); }}><Plus size={15} /> İlk ürünü ekle</button>}
+              </div>
+            ) : productView === "table" ? <div className="table-scroll">
               <table className="product-table">
                 <thead>
                   <tr>
@@ -486,30 +526,18 @@ export default function ProductCatalog() {
                   </tr>
                 </thead>
                 <tbody>
-                  {isLoading ? (
-                    <tr><td className="table-state" colSpan={8}>Ürünler yükleniyor...</td></tr>
-                  ) : filteredProducts.length === 0 ? (
-                    <tr>
-                      <td className="table-state" colSpan={8}>
-                        <div className="empty-state">
-                          <span className="empty-icon"><Package size={21} /></span>
-                          <strong>{products.length === 0 ? "Henüz ürün kartı yok" : "Aramanızla eşleşen ürün bulunamadı"}</strong>
-                          <span>{products.length === 0 ? "İlk ürün kartınızı oluşturarak başlayın." : "Farklı bir arama veya kategori deneyin."}</span>
-                          {products.length === 0 && (
-                            <button className="text-button" onClick={() => { setSkuPreview(""); setNamePreview(""); setImagePreview(""); setImageError(""); setIsCreating(true); }}>
-                              <Plus size={15} /> İlk ürünü ekle
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredProducts.map((product) => (
+                  {filteredStockLevels.map(({ product, quantity, status }) => (
                       <tr key={product.id}>
                         <td>
                           <div className="product-name-cell">
-                            <span className="product-avatar">{productImages[product.id] ? <img src={productImages[product.id]} alt="" /> : product.name.trim().charAt(0).toLocaleUpperCase("tr-TR")}</span>
-                            <strong>{product.name}</strong>
+                            <span className="product-avatar">{product.imageUrl ? <img src={product.imageUrl} alt="" /> : product.name.trim().charAt(0).toLocaleUpperCase("tr-TR")}</span>
+                            <span className="product-name-details">
+                              <strong>{product.name}</strong>
+                              <span className="product-stock-summary">
+                                <span>{quantity} {product.unit}</span>
+                                <span className={`stock-status-badge ${status}`}>{getStockStatusLabel(status)}</span>
+                              </span>
+                            </span>
                           </div>
                         </td>
                         <td><span className="sku-code">{product.sku}</span></td>
@@ -520,7 +548,7 @@ export default function ProductCatalog() {
                         <td>{product.minimumStock} <span className="muted-cell">{product.unit}</span></td>
                         <td>
                           <div className="row-actions">
-                            <button className="row-action" onClick={() => { setError(""); setNotice(""); setEditingProduct(product); setSkuPreview(product.sku); setNamePreview(product.name); setImagePreview(productImages[product.id] ?? ""); setImageError(""); setCategoryPreview(product.category); }} aria-label={`${product.name} ürününü düzenle`}>
+                            <button className="row-action" onClick={() => { setError(""); setNotice(""); setEditingProduct(product); setSkuPreview(product.sku); setNamePreview(product.name); setImagePreview(product.imageUrl ?? ""); setImageError(""); setCategoryPreview(product.category); }} aria-label={`${product.name} ürününü düzenle`}>
                               Düzenle
                             </button>
                             <button className="archive-action" onClick={() => archiveProduct(product)} aria-label={`${product.name} ürününü arşivle`}>
@@ -529,11 +557,30 @@ export default function ProductCatalog() {
                           </div>
                         </td>
                       </tr>
-                    ))
-                  )}
+                    ))}
                 </tbody>
               </table>
-            </div>
+            </div> : <div className="product-card-grid">
+              {filteredStockLevels.map(({ product, quantity, status }) => (
+                <article className="visual-product-card" key={product.id}>
+                  <div className="visual-product-image">
+                    {product.imageUrl ? <img src={product.imageUrl} alt={product.name} /> : <span>{product.name.trim().charAt(0).toLocaleUpperCase("tr-TR") || <Package size={28} />}</span>}
+                  </div>
+                  <div className="visual-product-content">
+                    <div className="visual-product-heading">
+                      <div><h3 title={product.name}>{product.name}</h3><span className="sku-code">{product.sku}</span></div>
+                      <span className={`stock-status-badge ${status}`}>{getStockStatusLabel(status)}</span>
+                    </div>
+                    <div className="visual-product-meta"><span>{product.category || "Kategorisiz"}</span><span>{quantity} {product.unit} stokta</span></div>
+                    <div className="visual-product-prices"><div><span>Alış</span><strong>{formatCurrency(product.costPriceCents)}</strong></div><div><span>Satış</span><strong>{formatCurrency(product.salePriceCents)}</strong></div></div>
+                    <div className="visual-product-actions">
+                      <button className="row-action" onClick={() => { setError(""); setNotice(""); setEditingProduct(product); setSkuPreview(product.sku); setNamePreview(product.name); setImagePreview(product.imageUrl ?? ""); setImageError(""); setCategoryPreview(product.category); }} aria-label={`${product.name} ürününü düzenle`}>Düzenle</button>
+                      <button className="archive-action" onClick={() => archiveProduct(product)} aria-label={`${product.name} ürününü arşivle`}><Archive size={15} /></button>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>}
 
             <div className="table-footer">
               <span>{filteredProducts.length} üründen {filteredProducts.length} tanesi gösteriliyor</span>
@@ -566,12 +613,14 @@ export default function ProductCatalog() {
                       <input id="product-image-upload" type="file" accept="image/*" onChange={(event) => {
                         const file = event.currentTarget.files?.[0];
                         if (!file) return;
-                        if (!file.type.startsWith("image/")) { setImageError("Lütfen bir görsel dosyası seçin."); return; }
-                        if (file.size > 5 * 1024 * 1024) { setImageError("Görsel en fazla 5 MB olabilir."); return; }
                         setImageError("");
-                        setImagePreview(URL.createObjectURL(file));
+                        setIsPreparingImage(true);
+                        void prepareProductImage(file)
+                          .then((dataUrl) => { setImagePreview(dataUrl); setImageError(""); })
+                          .catch((uploadError: unknown) => setImageError(getErrorMessage(uploadError)))
+                          .finally(() => setIsPreparingImage(false));
                       }} />
-                      <small>PNG, JPG veya WEBP · en fazla 5 MB</small>
+                      <small>GitHub’a kaydedilir · en fazla 5 MB</small>
                       {imageError && <small className="image-error" role="alert">{imageError}</small>}
                     </div>
                   </div>
@@ -628,8 +677,8 @@ export default function ProductCatalog() {
                 <div>
                   <button type="button" className="secondary-button print-button" disabled={!skuPreview.trim()} onClick={() => window.print()}><Printer size={14} /> Yazdırma önizlemesi</button>
                   <button type="button" className="secondary-button" onClick={closeForm}>Vazgeç</button>
-                  <button type="submit" className="primary-button" disabled={isSaving}>
-                    {isSaving ? "Kaydediliyor..." : editingProduct ? "Değişiklikleri kaydet" : "Ürün kartı oluştur"}
+                  <button type="submit" className="primary-button" disabled={isSaving || isPreparingImage}>
+                    {isPreparingImage ? "Görsel hazırlanıyor..." : isSaving ? "Kaydediliyor..." : editingProduct ? "Değişiklikleri kaydet" : "Ürün kartı oluştur"}
                   </button>
                 </div>
               </div>

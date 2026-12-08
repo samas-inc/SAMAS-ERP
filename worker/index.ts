@@ -16,6 +16,7 @@ type ProductRow = {
   sale_price_cents: number | null;
   minimum_stock: number;
   notes: string;
+  image_url: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -29,11 +30,12 @@ type ProductInput = {
   salePriceCents: number | null;
   minimumStock: number;
   notes: string;
+  imageUrl: string | null;
 };
 
 const columns = `
   id, sku, name, category, unit, cost_price_cents, sale_price_cents,
-  minimum_stock, notes, created_at, updated_at
+  minimum_stock, notes, image_url, created_at, updated_at
 `;
 
 function json(data: unknown, status = 200, origin?: string) {
@@ -63,6 +65,7 @@ function toProduct(row: ProductRow) {
     salePriceCents: row.sale_price_cents,
     minimumStock: row.minimum_stock,
     notes: row.notes,
+    imageUrl: row.image_url,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -128,6 +131,7 @@ function validateInput(value: unknown): ProductInput | string {
   const category = typeof input.category === "string" ? input.category.trim() : "";
   const unit = typeof input.unit === "string" ? input.unit.trim() : "";
   const notes = typeof input.notes === "string" ? input.notes.trim() : "";
+  const imageUrl = input.imageUrl === undefined ? null : input.imageUrl;
   const costPriceCents = input.costPriceCents;
   const salePriceCents = input.salePriceCents;
   const minimumStock = input.minimumStock;
@@ -137,6 +141,9 @@ function validateInput(value: unknown): ProductInput | string {
   if (category.length > 80) return "Kategori en fazla 80 karakter olabilir.";
   if (!unit || unit.length > 24) return "Birim 1–24 karakter olmalıdır.";
   if (notes.length > 1000) return "Açıklama en fazla 1000 karakter olabilir.";
+  if (imageUrl !== null && (typeof imageUrl !== "string" || imageUrl.length > 560 || !/^https:\/\/raw\.githubusercontent\.com\/samas-inc\/SAMAS-ERP\/main\/public\/product-images\/[0-9a-f-]{36}\.webp(?:\?v=[0-9a-f]{40})?$/i.test(imageUrl))) {
+    return "Ürün görseli adresi geçersiz.";
+  }
   for (const [label, amount] of [
     ["Alış fiyatı", costPriceCents],
     ["Satış fiyatı", salePriceCents],
@@ -163,6 +170,7 @@ function validateInput(value: unknown): ProductInput | string {
     salePriceCents: salePriceCents as number | null,
     minimumStock,
     notes,
+    imageUrl: imageUrl as string | null,
   };
 }
 
@@ -198,10 +206,10 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
     try {
       await env.DB.prepare(
         `INSERT INTO products
-         (id, sku, name, category, unit, cost_price_cents, sale_price_cents, minimum_stock, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, sku, name, category, unit, cost_price_cents, sale_price_cents, minimum_stock, notes, image_url, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-        .bind(id, input.sku, input.name, input.category, input.unit, input.costPriceCents, input.salePriceCents, input.minimumStock, input.notes, now, now)
+        .bind(id, input.sku, input.name, input.category, input.unit, input.costPriceCents, input.salePriceCents, input.minimumStock, input.notes, input.imageUrl, now, now)
         .run();
     } catch (error) {
       if (error instanceof Error && error.message.toLowerCase().includes("unique")) {
@@ -225,9 +233,9 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
     try {
       const result = await env.DB.prepare(
         `UPDATE products SET sku = ?, name = ?, category = ?, unit = ?, cost_price_cents = ?,
-         sale_price_cents = ?, minimum_stock = ?, notes = ?, updated_at = ? WHERE id = ? AND is_active = 1`,
+         sale_price_cents = ?, minimum_stock = ?, notes = ?, image_url = ?, updated_at = ? WHERE id = ? AND is_active = 1`,
       )
-        .bind(input.sku, input.name, input.category, input.unit, input.costPriceCents, input.salePriceCents, input.minimumStock, input.notes, new Date().toISOString(), productMatch[1])
+        .bind(input.sku, input.name, input.category, input.unit, input.costPriceCents, input.salePriceCents, input.minimumStock, input.notes, input.imageUrl, new Date().toISOString(), productMatch[1])
         .run();
       if (!result.meta.changes) return json({ error: "Ürün bulunamadı." }, 404, origin);
     } catch (error) {

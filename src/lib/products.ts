@@ -8,14 +8,14 @@ export type Product = {
   salePriceCents: number | null;
   minimumStock: number;
   notes: string;
+  imageUrl: string | null;
   createdAt: string;
   updatedAt: string;
 };
 
-export type ProductInput = Omit<
-  Product,
-  "id" | "createdAt" | "updatedAt"
->;
+export type ProductInput = Omit<Product, "id" | "createdAt" | "updatedAt" | "imageUrl"> & {
+  imageUrl: string | null;
+};
 
 export const API_URL = "";
 
