@@ -37,6 +37,7 @@ const columns = `
   id, sku, name, category, unit, cost_price_cents, sale_price_cents,
   minimum_stock, notes, image_url, created_at, updated_at
 `;
+const SESSION_DURATION_SECONDS = 10 * 365 * 24 * 60 * 60;
 
 function json(data: unknown, status = 200, origin?: string) {
   const headers = new Headers({
@@ -113,7 +114,7 @@ async function hasValidSession(token: string | null, secret: string | undefined)
       Number.isInteger(claims.expiresAt) &&
       claims.issuedAt <= now + 60 &&
       claims.expiresAt > now &&
-      claims.expiresAt - claims.issuedAt <= 60 * 60 * 12
+      claims.expiresAt - claims.issuedAt <= SESSION_DURATION_SECONDS
     );
   } catch {
     return false;
