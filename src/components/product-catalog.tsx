@@ -43,6 +43,7 @@ export default function ProductCatalog() {
   const [products, setProducts] = useState<Product[]>([]);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("Tüm kategoriler");
+  const [categorySearch, setCategorySearch] = useState("");
   const [productView, setProductView] = useState<"table" | "cards">("table");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
@@ -124,6 +125,10 @@ export default function ProductCatalog() {
     () => [...new Set([...products.map((product) => product.category).filter(Boolean), ...customCategories])],
     [customCategories, products],
   );
+  const filteredCategories = useMemo(() => {
+    const query = categorySearch.trim().toLocaleLowerCase("tr-TR");
+    return categories.filter((category) => category.toLocaleLowerCase("tr-TR").includes(query));
+  }, [categories, categorySearch]);
   const filteredProducts = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("tr-TR");
 
@@ -149,6 +154,8 @@ export default function ProductCatalog() {
     ? getStockLevels([viewingProduct], stockMovements)[0]
     : null;
   const categoryCount = categories.length;
+  const categorizedProductCount = products.filter((product) => product.category.trim()).length;
+  const uncategorizedProductCount = products.length - categorizedProductCount;
   const configuredPrices = products.filter((product) => product.salePriceCents !== null);
   const inboundMovementCount = stockMovements.filter((movement) => movement.type === "in").length;
   const outboundMovementCount = stockMovements.filter((movement) => movement.type === "out").length;
@@ -485,11 +492,30 @@ export default function ProductCatalog() {
             </section>
           </>}
 
-          {currentPage === "categories" && <section className="catalog-panel category-page-panel">
-            <div className="catalog-heading"><div><h2>Kategori listesi <span className="table-count">{categories.length}</span></h2></div><span className="category-page-note">Tarayıcıda saklanır</span></div>
-            {isAddingCategory && <div className="category-create-row"><label className="form-field"><span>Yeni kategori adı</span><input autoFocus maxLength={80} value={newCategoryName} onChange={(event) => { setNewCategoryName(event.target.value); setCategoryError(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCategory(); } }} placeholder="Örn. Elektronik" /></label><button type="button" className="primary-button" onClick={addCategory}><Plus size={15} /> Ekle</button><button type="button" className="secondary-button" onClick={() => { setIsAddingCategory(false); setCategoryError(""); }}>Vazgeç</button>{categoryError && <span className="category-form-error" role="alert">{categoryError}</span>}</div>}
-            {categories.length ? <div className="category-list">{categories.map((category) => <a className="category-list-row category-list-link" key={category} href="#products" onClick={() => setCategoryFilter(category)} aria-label={`${category} kategorisindeki ürünleri görüntüle`}><span className="category-list-icon"><Tags size={17} /></span><strong>{category}</strong><span>{products.filter((product) => product.category === category).length} ürün</span></a>)}</div> : <div className="overview-empty">Henüz kategori yok. İlk kategorinizi oluşturarak başlayın.</div>}
-          </section>}
+          {currentPage === "categories" && <>
+            <section className="summary-grid category-summary-grid" aria-label="Kategori özeti">
+              <article className="summary-card"><span className="summary-icon"><Tags size={17} /></span><span>Toplam kategori</span><strong>{isLoading ? "—" : categoryCount}</strong><small>Tanımlı ürün grupları</small></article>
+              <article className="summary-card"><span className="summary-icon blue"><Package size={17} /></span><span>Kategorili ürün</span><strong>{isLoading ? "—" : categorizedProductCount}</strong><small>Bir kategoriye atanmış ürünler</small></article>
+              <article className="summary-card"><span className="summary-icon amber"><Boxes size={17} /></span><span>Kategorisiz ürün</span><strong>{isLoading ? "—" : uncategorizedProductCount}</strong><small>Kategori ataması bekleyenler</small></article>
+            </section>
+            <section className="catalog-panel category-page-panel">
+              <div className="catalog-heading category-page-heading">
+                <div><h2>Kategori listesi <span className="table-count">{categories.length}</span></h2><p>Kategori kartını seçerek o gruptaki ürünleri görüntüleyin.</p></div>
+                <label className="search-field category-search-field"><Search size={15} /><input aria-label="Kategorilerde ara" value={categorySearch} onChange={(event) => setCategorySearch(event.target.value)} placeholder="Kategori ara..." /></label>
+              </div>
+              {isAddingCategory && <div className="category-create-row"><label className="form-field"><span>Yeni kategori adı</span><input autoFocus maxLength={80} value={newCategoryName} onChange={(event) => { setNewCategoryName(event.target.value); setCategoryError(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCategory(); } }} placeholder="Örn. Elektronik" /></label><button type="button" className="primary-button" onClick={addCategory}><Plus size={15} /> Ekle</button><button type="button" className="secondary-button" onClick={() => { setIsAddingCategory(false); setCategoryError(""); }}>Vazgeç</button>{categoryError && <span className="category-form-error" role="alert">{categoryError}</span>}</div>}
+              {categories.length ? filteredCategories.length ? <div className="category-card-grid">{filteredCategories.map((category) => {
+                const productCount = products.filter((product) => product.category === category).length;
+                const productShare = products.length ? Math.round((productCount / products.length) * 100) : 0;
+                return <a className="category-card" key={category} href="#products" onClick={() => setCategoryFilter(category)} aria-label={`${category} kategorisindeki ${productCount} ürünü görüntüle`}>
+                  <div className="category-card-top"><span className="category-card-icon"><Tags size={17} /></span><span className="category-product-count">{productCount} ürün</span></div>
+                  <strong>{category}</strong>
+                  <span className="category-card-progress" aria-hidden="true"><span style={{ width: `${productShare}%` }} /></span>
+                  <span className="category-card-action">Ürünleri görüntüle <ArrowUpRight size={14} /></span>
+                </a>;
+              })}</div> : <div className="overview-empty">“{categorySearch}” ile eşleşen kategori bulunamadı.<button type="button" className="text-button" onClick={() => setCategorySearch("")}>Aramayı temizle</button></div> : <div className="overview-empty">Henüz kategori yok. İlk kategorinizi oluşturarak başlayın.</div>}
+            </section>
+          </>}
 
           {currentPage === "movements" && <>
             <section className="movement-summary-grid" aria-label="Stok hareketi özeti">
