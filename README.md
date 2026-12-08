@@ -14,7 +14,7 @@ stok giriş/çıkış hareketlerinden hesaplanacaktır.
 ## Yerel geliştirme ve Cloudflare D1
 
 1. Bağımlılıkları kurun: `npm install`
-2. `.env.example` dosyasını `.env.local` olarak kopyalayın ve yerel giriş için kullanıcı adı/şifreyi belirleyin.
+2. `.env.local` dosyası oluşturup `PANEL_USERNAME` ve `PANEL_PASSWORD` değerlerini belirleyin. `SESSION_SECRET` geliştirmede otomatik ayarlanır.
 3. Cloudflare hesabını Wrangler'a bağlayın: `npx wrangler login`
 4. D1 şemasını uzaktaki veritabanına uygulayın: `npm run d1:migrate:remote`
 5. Bir terminalde API'yi başlatın: `npm run dev:api`
