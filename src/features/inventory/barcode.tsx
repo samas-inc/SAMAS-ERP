@@ -10,8 +10,17 @@ const code39Patterns: Record<string, string> = {
   "$": "nwnwnwnnn", "/": "nwnwnnnwn", "+": "nwnnnwnwn", "%": "nnnwnwnwn", "*": "nwnnwnwnn",
 };
 
+const turkishToAscii: Record<string, string> = {
+  Ç: "C", Ğ: "G", İ: "I", Ö: "O", Ş: "S", Ü: "U",
+};
+
 export function barcodeValue(prefix: "IN" | "OUT", sku: string) {
-  return `${prefix}-${sku.trim().toUpperCase().replace(/[^0-9A-Z. $/+%-]/g, "-")}`;
+  const asciiSku = sku.trim().toLocaleUpperCase("tr-TR").replace(/[ÇĞİÖŞÜ]/g, (character) => turkishToAscii[character]).replace(/[^0-9A-Z. $/+%-]/g, "-");
+  return `${prefix}-${asciiSku}`;
+}
+
+function barcodeCaption(prefix: "IN" | "OUT", sku: string) {
+  return `${prefix}-${sku.trim().toLocaleUpperCase("tr-TR")}`;
 }
 
 function BarcodePreview({ value }: { value: string }) {
@@ -36,9 +45,11 @@ function BarcodePreview({ value }: { value: string }) {
 export function BarcodeLabel({ sku, productName }: { sku: string; productName: string }) {
   const inbound = barcodeValue("IN", sku);
   const outbound = barcodeValue("OUT", sku);
+  const inboundCaption = barcodeCaption("IN", sku);
+  const outboundCaption = barcodeCaption("OUT", sku);
   return <div className="print-label">
-    <div className="print-barcode-section"><div className="barcode-heading-row"><span className="print-product-name" title={productName}>{productName || "Ürün adı"}</span><span className="heading-separator">-</span><strong>GİRİŞ</strong></div><BarcodePreview value={inbound} /><code>{inbound}</code></div>
+    <div className="print-barcode-section"><div className="barcode-heading-row"><span className="print-product-name" title={productName}>{productName || "Ürün adı"}</span><span className="heading-separator">-</span><strong>GİRİŞ</strong></div><BarcodePreview value={inbound} /><code>{inboundCaption}</code></div>
     <div className="print-section-divider" aria-hidden="true" />
-    <div className="print-barcode-section"><div className="barcode-heading-row"><span className="print-product-name" title={productName}>{productName || "Ürün adı"}</span><span className="heading-separator">-</span><strong>ÇIKIŞ</strong></div><BarcodePreview value={outbound} /><code>{outbound}</code></div>
+    <div className="print-barcode-section"><div className="barcode-heading-row"><span className="print-product-name" title={productName}>{productName || "Ürün adı"}</span><span className="heading-separator">-</span><strong>ÇIKIŞ</strong></div><BarcodePreview value={outbound} /><code>{outboundCaption}</code></div>
   </div>;
 }
