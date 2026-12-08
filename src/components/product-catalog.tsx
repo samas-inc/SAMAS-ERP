@@ -70,6 +70,7 @@ export default function ProductCatalog() {
   const [movementError, setMovementError] = useState("");
   const [adjustingStock, setAdjustingStock] = useState<StockLevel | null>(null);
   const [stockTargetQuantity, setStockTargetQuantity] = useState("");
+  const [productStockQuantity, setProductStockQuantity] = useState("0");
   const [stockAdjustmentError, setStockAdjustmentError] = useState("");
   const [isCreating, setIsCreating] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -217,6 +218,19 @@ export default function ProductCatalog() {
     setAdjustingStock(null);
   }
 
+  function openProductEditor(product: Product) {
+    setError("");
+    setNotice("");
+    setEditingProduct(product);
+    setSkuPreview(product.sku);
+    setNamePreview(product.name);
+    setImagePreview(product.imageUrl ?? "");
+    setImageError("");
+    setCategoryPreview(product.category);
+    const quantity = getStockLevels(products, stockMovements).find((level) => level.product.id === product.id)?.quantity ?? 0;
+    setProductStockQuantity(String(quantity));
+  }
+
   function submitMovement(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!movementDate || !Number.isFinite(new Date(movementDate).getTime())) {
@@ -257,6 +271,7 @@ export default function ProductCatalog() {
       notes: editingProduct?.notes ?? "",
     };
     const input = { ...toProductInput(draft), imageUrl: editingProduct?.imageUrl ?? null };
+    const targetStock = editingProduct ? Number(formData.get("productStockQuantity")) : null;
 
     if (!input.sku || !input.name || !input.unit) {
       setFormError("Stok kodu, ürün adı ve birim zorunludur.");
@@ -269,6 +284,10 @@ export default function ProductCatalog() {
       )
     ) {
       setFormError("Fiyat ve minimum stok değerleri sıfır veya daha büyük olmalıdır.");
+      return;
+    }
+    if (targetStock !== null && (!Number.isFinite(targetStock) || targetStock < 0)) {
+      setFormError("Stok miktarı sıfır veya daha büyük geçerli bir sayı olmalıdır.");
       return;
     }
 
@@ -290,6 +309,22 @@ export default function ProductCatalog() {
           setEditingProduct(savedProduct);
           setIsCreating(false);
           throw imageUploadError;
+        }
+      }
+
+      if (editingProduct && targetStock !== null) {
+        const currentStock = getStockLevels(products, stockMovements).find((level) => level.product.id === editingProduct.id)?.quantity ?? 0;
+        const difference = targetStock - currentStock;
+        if (difference !== 0) {
+          const movement: StockMovement = {
+            id: crypto.randomUUID(),
+            productId: savedProduct.id,
+            type: difference > 0 ? "in" : "out",
+            quantity: Math.abs(difference),
+            occurredAt: new Date().toISOString(),
+            note: "Ürün kartından stok düzeltme",
+          };
+          writeStockMovements([movement, ...stockMovements]);
         }
       }
 
@@ -554,7 +589,7 @@ export default function ProductCatalog() {
                         <td>{product.minimumStock} <span className="muted-cell">{product.unit}</span></td>
                         <td>
                           <div className="row-actions">
-                            <button className="row-action" onClick={() => { setError(""); setNotice(""); setEditingProduct(product); setSkuPreview(product.sku); setNamePreview(product.name); setImagePreview(product.imageUrl ?? ""); setImageError(""); setCategoryPreview(product.category); }} aria-label={`${product.name} ürününü düzenle`}>
+                            <button className="row-action" onClick={() => openProductEditor(product)} aria-label={`${product.name} ürününü düzenle`}>
                               Düzenle
                             </button>
                             <button className="archive-action" onClick={() => setProductToArchive(product)} aria-label={`${product.name} ürününü arşivle`}>
@@ -580,7 +615,7 @@ export default function ProductCatalog() {
                     <div className="visual-product-meta"><span>{product.category || "Kategorisiz"}</span><span>{quantity} {product.unit} stokta</span></div>
                     <div className="visual-product-prices"><div><span>Alış</span><strong>{formatCurrency(product.costPriceCents)}</strong></div><div><span>Satış</span><strong>{formatCurrency(product.salePriceCents)}</strong></div></div>
                     <div className="visual-product-actions">
-                      <button className="row-action" onClick={() => { setError(""); setNotice(""); setEditingProduct(product); setSkuPreview(product.sku); setNamePreview(product.name); setImagePreview(product.imageUrl ?? ""); setImageError(""); setCategoryPreview(product.category); }} aria-label={`${product.name} ürününü düzenle`}>Düzenle</button>
+                      <button className="row-action" onClick={() => openProductEditor(product)} aria-label={`${product.name} ürününü düzenle`}>Düzenle</button>
                       <button className="archive-action" onClick={() => setProductToArchive(product)} aria-label={`${product.name} ürününü arşivle`}><Archive size={15} /></button>
                     </div>
                   </div>
@@ -673,6 +708,11 @@ export default function ProductCatalog() {
                   <input name="minimumStock" type="number" min="0" step="0.001" defaultValue={editingProduct?.minimumStock ?? 0} />
                   <small>Stok bu eşiğin altına indiğinde uyarı verilecek.</small>
                 </label>
+                {editingProduct && <label className="form-field">
+                  <span>Stok miktarı</span>
+                  <input name="productStockQuantity" type="number" min="0" step="0.001" value={productStockQuantity} onChange={(event) => setProductStockQuantity(event.target.value)} />
+                  <small>Değişiklik stok hareketlerine eklenir.</small>
+                </label>}
                 <div className="full-width label-preview-wrap">
                   <div className="label-preview-title"><strong>Tek etiket önizlemesi</strong><span>4 × 6 inç · giriş ve çıkış birlikte</span></div>
                   {skuPreview.trim() ? <div className="live-print-preview"><BarcodeLabel sku={skuPreview} productName={namePreview} /></div> : <div className="barcode-empty">Stok kodu girildiğinde tek etiket önizlemesi burada görünür.</div>}
