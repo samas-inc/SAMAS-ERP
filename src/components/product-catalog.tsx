@@ -720,9 +720,13 @@ export default function ProductCatalog() {
               {categories.length ? filteredCategories.length ? <div className="category-card-grid">{filteredCategories.map((category) => {
                 const categoryProducts = products.filter((product) => product.category === category);
                 const productCount = categoryProducts.length;
+                const categoryStock = formatStockTotals(getStockLevels(categoryProducts, stockMovements));
                 const productShare = products.length ? Math.round((productCount / products.length) * 100) : 0;
-                return <a className="category-card" key={category} href="#products" onClick={() => setCategoryFilter(category)} aria-label={`${category} kategorisindeki ${productCount} ürünü görüntüle`}>
-                  <div className="category-card-top"><span className="category-card-icon"><Tags size={16} /></span><div className="category-card-heading"><strong>{category}</strong><span className="category-product-count">{productCount} ürün</span></div></div>
+                return <a className="category-card" key={category} href="#products" onClick={() => setCategoryFilter(category)} aria-label={`${category} kategorisindeki ${productCount} ürünü görüntüle. Toplam stok: ${categoryStock}`}>
+                  <div className="category-card-top">
+                    <div className="category-card-identity"><span className="category-card-icon"><Tags size={16} /></span><div className="category-card-heading"><strong>{category}</strong><span className="category-product-count">{productCount} ürün</span></div></div>
+                    <span className="category-stock-total" title={categoryStock}>Stok: {categoryStock}</span>
+                  </div>
                   <div className="category-card-preview" aria-hidden="true">
                     {categoryProducts.slice(0, 3).map((product) => <ProductThumbnail key={product.id} imageUrl={product.imageUrl} className="category-product-preview" />)}
                     {productCount > 3 && <span className="category-card-preview-more">+{productCount - 3}</span>}
