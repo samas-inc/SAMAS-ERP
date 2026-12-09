@@ -31,6 +31,7 @@ import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
 import { StockAdjustmentModal } from "@/features/inventory/stock-adjustment-modal";
 import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
 import { StockStatusPage } from "@/features/inventory/stock-status-page";
+import { WindowsScannerPairing } from "@/features/inventory/windows-scanner-pairing";
 import { formatStockTotals, getStockLevels, getStockStatusLabel, StockLevel } from "@/features/inventory/stock-levels";
 import { InstallAppButton } from "@/features/pwa/install-app-button";
 import { useInventory } from "@/features/inventory/use-inventory-storage";
@@ -39,23 +40,6 @@ import { BulkMovementLine, ProductDraft, StockMovement } from "@/features/invent
 
 function normalizeBarcodeScan(value: string) {
   return value.trim().replace(/^\*|\*$/g, "").toUpperCase().replace(/^(IN|OUT)\*/, "$1-");
-}
-
-type BarcodeSerialPort = {
-  open(options: { baudRate: number }): Promise<void>;
-  close(): Promise<void>;
-  readable: ReadableStream<Uint8Array> | null;
-  getInfo(): { usbVendorId?: number; usbProductId?: number };
-};
-
-type BarcodeSerialApi = {
-  requestPort(): Promise<BarcodeSerialPort>;
-  getPorts(): Promise<BarcodeSerialPort[]>;
-};
-
-function getBarcodeSerialApi(): BarcodeSerialApi | null {
-  if (typeof navigator === "undefined" || !("serial" in navigator)) return null;
-  return (navigator as Navigator & { serial: BarcodeSerialApi }).serial;
 }
 
 const movementQuantityFormatter = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 3 });
@@ -82,11 +66,6 @@ export default function ProductCatalog() {
   const [scanFeedback, setScanFeedback] = useState<{ message: string; kind: "success" | "error" } | null>(null);
   const scanFeedbackTimer = useRef<number | null>(null);
   const scanQueue = useRef<Promise<void>>(Promise.resolve());
-  const serialPortRef = useRef<BarcodeSerialPort | null>(null);
-  const serialReaderRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
-  const serialStartingRef = useRef(false);
-  const [isSerialScannerConnected, setIsSerialScannerConnected] = useState(false);
-  const [isSerialScannerStarting, setIsSerialScannerStarting] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [viewingProduct, setViewingProduct] = useState<Product | null>(null);
   const [skuPreview, setSkuPreview] = useState("");
@@ -157,162 +136,6 @@ export default function ProductCatalog() {
       }
     });
   }, [isLoading, products, showScanFeedback]);
-
-  const readSerialScanner = useCallback(async (port: BarcodeSerialPort, reader: ReadableStreamDefaultReader<Uint8Array>) => {
-    const decoder = new TextDecoder();
-    let code = "";
-    let idleTimer: number | null = null;
-    const finishScan = () => {
-      if (idleTimer !== null) window.clearTimeout(idleTimer);
-      idleTimer = null;
-      const scannedCode = code;
-      code = "";
-      const normalizedCode = normalizeBarcodeScan(scannedCode);
-      if (normalizedCode.startsWith("IN-") || normalizedCode.startsWith("OUT-")) recordBarcodeScan(scannedCode);
-    };
-    const consumeText = (text: string) => {
-      for (const character of text) {
-        if (character === "\r" || character === "\n" || character === "\t") {
-          finishScan();
-        } else if (/^[\x20-\x7E]$/.test(character) && code.length < 128) {
-          code += character;
-          if (idleTimer !== null) window.clearTimeout(idleTimer);
-          idleTimer = window.setTimeout(finishScan, 500);
-        }
-      }
-    };
-
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (value) consumeText(decoder.decode(value, { stream: true }));
-      }
-      consumeText(decoder.decode());
-    } catch (readError) {
-      if (serialPortRef.current === port) showScanFeedback(`Barkod okuyucu bağlantısı kesildi: ${getErrorMessage(readError)}`, "error");
-    } finally {
-      if (idleTimer !== null) window.clearTimeout(idleTimer);
-      if (serialReaderRef.current === reader) serialReaderRef.current = null;
-      reader.releaseLock();
-      if (serialPortRef.current === port) {
-        serialPortRef.current = null;
-        setIsSerialScannerConnected(false);
-      }
-      try {
-        await port.close();
-      } catch (closeError) {
-        if (serialPortRef.current !== port) showScanFeedback(`Barkod okuyucu bağlantısı kapatılamadı: ${getErrorMessage(closeError)}`, "error");
-      }
-    }
-  }, [recordBarcodeScan, showScanFeedback]);
-
-  const startSerialScanner = useCallback(async (port: BarcodeSerialPort) => {
-    if (serialPortRef.current || serialStartingRef.current) return;
-    serialStartingRef.current = true;
-    let opened = false;
-    try {
-      await port.open({ baudRate: 9600 });
-      opened = true;
-      if (!port.readable) throw new Error("Seri porttan veri okunamıyor. Okuyucunun USB-Seri/COM modunda olduğundan emin olun.");
-      const reader = port.readable.getReader();
-      serialPortRef.current = port;
-      serialReaderRef.current = reader;
-      setIsSerialScannerConnected(true);
-      showScanFeedback("USB-Seri barkod okuyucusu bağlandı. Arka planda tarama etkin.", "success");
-      void readSerialScanner(port, reader);
-    } catch (connectionError) {
-      if (opened) {
-        try {
-          await port.close();
-        } catch (closeError) {
-          showScanFeedback(`Barkod okuyucu bağlantısı kapatılamadı: ${getErrorMessage(closeError)}`, "error");
-        }
-      }
-      throw connectionError;
-    } finally {
-      serialStartingRef.current = false;
-    }
-  }, [readSerialScanner, showScanFeedback]);
-
-  const connectSerialScanner = useCallback(async () => {
-    const serial = getBarcodeSerialApi();
-    if (!serial) {
-      showScanFeedback("Arka plan taraması için Web Serial destekleyen Chromium tabanlı bir tarayıcı kullanın.", "error");
-      return;
-    }
-    setIsSerialScannerStarting(true);
-    try {
-      const port = await serial.requestPort();
-      await startSerialScanner(port);
-      const info = port.getInfo();
-      try {
-        window.localStorage.setItem("samas-erp-serial-scanner", JSON.stringify({
-          enabled: true,
-          usbVendorId: info.usbVendorId ?? null,
-          usbProductId: info.usbProductId ?? null,
-        }));
-      } catch (storageError) {
-        showScanFeedback(`Okuyucu bağlı; otomatik yeniden bağlanma ayarı kaydedilemedi: ${getErrorMessage(storageError)}`, "error");
-      }
-    } catch (connectionError) {
-      if (!(connectionError instanceof DOMException && connectionError.name === "NotFoundError")) {
-        showScanFeedback(`Barkod okuyucu bağlanamadı: ${getErrorMessage(connectionError)}`, "error");
-      }
-    } finally {
-      setIsSerialScannerStarting(false);
-    }
-  }, [showScanFeedback, startSerialScanner]);
-
-  const disconnectSerialScanner = useCallback(async () => {
-    try {
-      window.localStorage.removeItem("samas-erp-serial-scanner");
-      serialPortRef.current = null;
-      setIsSerialScannerConnected(false);
-      await serialReaderRef.current?.cancel();
-    } catch (disconnectError) {
-      showScanFeedback(`Barkod okuyucu bağlantısı kesilemedi: ${getErrorMessage(disconnectError)}`, "error");
-    }
-  }, [showScanFeedback]);
-
-  useEffect(() => {
-    const serial = getBarcodeSerialApi();
-    if (!serial) return;
-    let active = true;
-    const reconnectAuthorizedScanner = async () => {
-      let saved: { enabled?: boolean; usbVendorId?: number | null; usbProductId?: number | null } | null;
-      try {
-        saved = JSON.parse(window.localStorage.getItem("samas-erp-serial-scanner") || "null") as typeof saved;
-      } catch (storageError) {
-        showScanFeedback(`Okuyucu ayarları okunamadı: ${getErrorMessage(storageError)}`, "error");
-        return;
-      }
-      if (!saved?.enabled || serialPortRef.current) return;
-      try {
-        const ports = await serial.getPorts();
-        if (!active || !ports.length) return;
-        const matches = ports.filter((port) => {
-          const info = port.getInfo();
-          return info.usbVendorId === saved.usbVendorId && info.usbProductId === saved.usbProductId;
-        });
-        const port = matches.length === 1 ? matches[0] : ports.length === 1 ? ports[0] : null;
-        if (!port) {
-          showScanFeedback("Birden fazla seri cihaz yetkilendirilmiş. Okuyucuyu yeniden seçmek için bağlantı düğmesine basın.", "error");
-          return;
-        }
-        await startSerialScanner(port);
-      } catch (connectionError) {
-        if (active) showScanFeedback(`Barkod okuyucu otomatik bağlanamadı: ${getErrorMessage(connectionError)}`, "error");
-      }
-    };
-    void reconnectAuthorizedScanner();
-    return () => { active = false; };
-  }, [showScanFeedback, startSerialScanner]);
-
-  useEffect(() => () => {
-    const reader = serialReaderRef.current;
-    if (reader) void reader.cancel().catch((closeError: unknown) => console.error("Could not stop the serial barcode reader.", closeError));
-  }, []);
 
   useEffect(() => {
     try { ["samas-erp-current-page", "samas-erp-product-view", "samas-erp-product-view-desktop", "samas-erp-product-view-mobile"].forEach((key) => window.localStorage.removeItem(key)); } catch { /* Local storage is optional. */ }
@@ -880,10 +703,7 @@ export default function ProductCatalog() {
             <section className="movement-overview-panel" aria-label="Stok hareketi özeti">
               <div className="movement-overview-heading">
                 <div><h2>Hareket özeti</h2><p>Toplam hareket ve ürün bazlı miktarlar</p></div>
-                <button type="button" className={`serial-scanner-button${isSerialScannerConnected ? " connected" : ""}`} onClick={() => { if (isSerialScannerConnected) void disconnectSerialScanner(); else void connectSerialScanner(); }} disabled={isSerialScannerStarting} title="Arka plan taraması için Netum okuyucuyu USB-Seri/COM moduna alın.">
-                  <span className="serial-scanner-indicator" aria-hidden="true" />
-                  {isSerialScannerStarting ? "Bağlanıyor..." : isSerialScannerConnected ? "COM okuyucu bağlı · kes" : "COM okuyucu bağla"}
-                </button>
+                <WindowsScannerPairing />
               </div>
               <div className="movement-summary-grid" role="group" aria-label="Hareket sayıları">
                 <article className="movement-stat-card"><span className="movement-stat-icon violet"><ClipboardList size={15} /></span><span>Toplam hareket</span><strong>{stockMovements.length}</strong></article>

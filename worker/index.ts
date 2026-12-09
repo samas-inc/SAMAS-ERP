@@ -38,6 +38,13 @@ const columns = `
   minimum_stock, notes, image_url, created_at, updated_at
 `;
 const SESSION_DURATION_SECONDS = 10 * 365 * 24 * 60 * 60;
+const SCANNER_PAIRING_DURATION_MS = 10 * 60 * 1000;
+
+type SessionClaims = {
+  username: string;
+  issuedAt: number;
+  expiresAt: number;
+};
 
 function json(data: unknown, status = 200, origin?: string) {
   const headers = new Headers({
@@ -78,10 +85,10 @@ function base64UrlToBytes(value: string) {
   return Uint8Array.from(atob(padded), (character) => character.charCodeAt(0));
 }
 
-async function hasValidSession(token: string | null, secret: string | undefined) {
-  if (!token || !secret) return false;
+async function getValidSession(token: string | null, secret: string | undefined): Promise<SessionClaims | null> {
+  if (!token || !secret) return null;
   const [payload, signature, extra] = token.split(".");
-  if (!payload || !signature || extra) return false;
+  if (!payload || !signature || extra) return null;
 
   try {
     const key = await crypto.subtle.importKey(
@@ -97,7 +104,7 @@ async function hasValidSession(token: string | null, secret: string | undefined)
       base64UrlToBytes(signature),
       new TextEncoder().encode(payload),
     );
-    if (!valid) return false;
+    if (!valid) return null;
 
     const claims = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payload))) as {
       username?: unknown;
@@ -105,7 +112,7 @@ async function hasValidSession(token: string | null, secret: string | undefined)
       expiresAt?: unknown;
     };
     const now = Math.floor(Date.now() / 1000);
-    return (
+    if (
       typeof claims.username === "string" &&
       claims.username.length > 0 &&
       typeof claims.issuedAt === "number" &&
@@ -115,10 +122,47 @@ async function hasValidSession(token: string | null, secret: string | undefined)
       claims.issuedAt <= now + 60 &&
       claims.expiresAt > now &&
       claims.expiresAt - claims.issuedAt <= SESSION_DURATION_SECONDS
-    );
+    ) {
+      return {
+        username: claims.username,
+        issuedAt: claims.issuedAt,
+        expiresAt: claims.expiresAt,
+      };
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function randomBase64Url(byteLength: number) {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function sha256Hex(value: string) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function normalizeScannerCode(value: string) {
+  return value.trim().replace(/^\*|\*$/g, "").toUpperCase().replace(/^(IN|OUT)\*/, "$1-");
+}
+
+function barcodeValue(prefix: "IN" | "OUT", sku: string) {
+  const turkishToAscii: Record<string, string> = { Ç: "C", Ğ: "G", İ: "I", Ö: "O", Ş: "S", Ü: "U" };
+  const asciiSku = sku.trim().toLocaleUpperCase("tr-TR").replace(/[ÇĞİÖŞÜ]/g, (character) => turkishToAscii[character]).replace(/[^0-9A-Z. $/+%-]/g, "-");
+  return `${prefix}-${asciiSku}`;
+}
+
+async function getScannerDevice(token: string | null, db: D1Database) {
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  return db.prepare("SELECT id FROM scanner_devices WHERE token_hash = ? AND revoked_at IS NULL")
+    .bind(tokenHash)
+    .first<{ id: string }>();
 }
 
 function validateInput(value: unknown): ProductInput | string {
@@ -183,7 +227,7 @@ async function parseInput(request: Request) {
   }
 }
 
-async function handleRequest(request: Request, env: Env, origin?: string) {
+async function handleRequest(request: Request, env: Env, origin?: string, session?: SessionClaims | null, scannerDeviceId?: string | null) {
   const url = new URL(request.url);
   const method = request.method;
 
@@ -204,6 +248,87 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
       env.DB.prepare("SELECT id, product_id, type, quantity, occurred_at, note FROM stock_movements ORDER BY occurred_at DESC").all<{ id: string; product_id: string; type: "in" | "out"; quantity: number; occurred_at: string; note: string }>(),
     ]);
     return json({ categories: categoryRows.results.map((row) => row.name), movements: movementRows.results.map((row) => ({ id: row.id, productId: row.product_id, type: row.type, quantity: row.quantity, occurredAt: row.occurred_at, note: row.note })) }, 200, origin);
+  }
+
+  if (url.pathname === "/api/scanner-pairings" && method === "POST") {
+    if (!session) return json({ error: "Oturum açmanız gerekiyor." }, 401, origin);
+    const now = new Date();
+    const code = randomBase64Url(24);
+    const expiresAt = new Date(now.getTime() + SCANNER_PAIRING_DURATION_MS).toISOString();
+    await env.DB.prepare("DELETE FROM scanner_pairings WHERE expires_at <= ? OR used_at IS NOT NULL").bind(now.toISOString()).run();
+    await env.DB.prepare("INSERT INTO scanner_pairings (code_hash, created_by, expires_at) VALUES (?, ?, ?)")
+      .bind(await sha256Hex(code), session.username, expiresAt)
+      .run();
+    return json({ code, apiUrl: url.origin, expiresAt }, 201, origin);
+  }
+
+  if (url.pathname === "/api/scanner-pairings/claim" && method === "POST") {
+    const body = await request.json().catch(() => null) as { code?: unknown; name?: unknown } | null;
+    const code = typeof body?.code === "string" ? body.code.trim() : "";
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (code.length < 24 || code.length > 128 || !name || name.length > 80) {
+      return json({ error: "Eşleştirme kodu veya cihaz adı geçersiz." }, 400, origin);
+    }
+    const codeHash = await sha256Hex(code);
+    const now = new Date().toISOString();
+    const pairing = await env.DB.prepare("SELECT created_by FROM scanner_pairings WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?")
+      .bind(codeHash, now)
+      .first<{ created_by: string }>();
+    if (!pairing) return json({ error: "Eşleştirme kodu geçersiz veya süresi dolmuş." }, 401, origin);
+    const consumed = await env.DB.prepare("UPDATE scanner_pairings SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?")
+      .bind(now, codeHash, now)
+      .run();
+    if (consumed.meta.changes !== 1) return json({ error: "Eşleştirme kodu geçersiz veya daha önce kullanılmış." }, 409, origin);
+
+    const deviceId = crypto.randomUUID();
+    const token = randomBase64Url(32);
+    await env.DB.prepare("INSERT INTO scanner_devices (id, name, token_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(deviceId, name, await sha256Hex(token), pairing.created_by, now)
+      .run();
+    return json({ deviceId, token }, 201, origin);
+  }
+
+  if (url.pathname === "/api/scanner-devices" && method === "GET") {
+    if (!session) return json({ error: "Oturum açmanız gerekiyor." }, 401, origin);
+    const { results } = await env.DB.prepare("SELECT id, name, created_at, last_used_at FROM scanner_devices WHERE created_by = ? AND revoked_at IS NULL ORDER BY created_at DESC")
+      .bind(session.username)
+      .all<{ id: string; name: string; created_at: string; last_used_at: string | null }>();
+    return json({ devices: results.map((device) => ({ id: device.id, name: device.name, createdAt: device.created_at, lastUsedAt: device.last_used_at })) }, 200, origin);
+  }
+
+  const scannerDeviceMatch = url.pathname.match(/^\/api\/scanner-devices\/([0-9a-f-]{36})$/i);
+  if (scannerDeviceMatch && method === "DELETE") {
+    if (!session) return json({ error: "Oturum açmanız gerekiyor." }, 401, origin);
+    const result = await env.DB.prepare("UPDATE scanner_devices SET revoked_at = ? WHERE id = ? AND created_by = ? AND revoked_at IS NULL")
+      .bind(new Date().toISOString(), scannerDeviceMatch[1], session.username)
+      .run();
+    if (!result.meta.changes) return json({ error: "Okuyucu bulunamadı veya zaten iptal edilmiş." }, 404, origin);
+    return json({ revoked: true }, 200, origin);
+  }
+
+  if (url.pathname === "/api/scanner-scans" && method === "POST") {
+    if (!scannerDeviceId) return json({ error: "Okuyucu yetkilendirilmedi." }, 401, origin);
+    const body = await request.json().catch(() => null) as { id?: unknown; code?: unknown } | null;
+    const id = typeof body?.id === "string" ? body.id : "";
+    const code = typeof body?.code === "string" ? normalizeScannerCode(body.code) : "";
+    if (!/^[0-9a-f-]{36}$/i.test(id) || code.length > 128) {
+      return json({ error: "Barkod okutma verisi geçersiz." }, 400, origin);
+    }
+    const prefix = code.startsWith("IN-") ? "IN" : code.startsWith("OUT-") ? "OUT" : null;
+    if (!prefix) return json({ error: "Barkod giriş veya çıkış biçiminde değil." }, 400, origin);
+    const { results } = await env.DB.prepare("SELECT id, sku FROM products WHERE is_active = 1")
+      .all<{ id: string; sku: string }>();
+    const product = results.find((candidate) => barcodeValue(prefix, candidate.sku) === code);
+    if (!product) return json({ error: `Barkodla eşleşen ürün bulunamadı: ${code}` }, 404, origin);
+
+    const now = new Date().toISOString();
+    const inserted = await env.DB.prepare("INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?)")
+      .bind(id, product.id, prefix === "IN" ? "in" : "out", now, "Barkod okutma", now, now)
+      .run();
+    await env.DB.prepare("UPDATE scanner_devices SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .bind(now, scannerDeviceId)
+      .run();
+    return json({ recorded: inserted.meta.changes === 1 }, inserted.meta.changes === 1 ? 201 : 200, origin);
   }
 
   if (url.pathname === "/api/categories" && method === "POST") {
@@ -323,7 +448,8 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
 
 const worker = {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const pathname = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const pathname = url.pathname;
     const allowedOrigins = (env.ALLOWED_ORIGINS ?? "http://localhost:3000")
       .split(",")
       .map((value) => value.trim())
@@ -348,19 +474,32 @@ const worker = {
       });
     }
 
+    let session: SessionClaims | null = null;
+    let scannerDeviceId: string | null = null;
+    const isScannerPairingClaim = pathname === "/api/scanner-pairings/claim" && request.method === "POST";
+    const isScannerScan = pathname === "/api/scanner-scans" && request.method === "POST";
     if (pathname.startsWith("/api/")) {
-      const authorization = request.headers.get("Authorization");
-      const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1] ?? null;
       if (!env.SESSION_SECRET) {
         return json({ error: "API oturum anahtarı yapılandırılmamış." }, 503);
       }
-      if (!(await hasValidSession(token, env.SESSION_SECRET))) {
-        return json({ error: "Oturum doğrulanamadı." }, 401);
+      if (isScannerPairingClaim) {
+        // Pairing codes are single-use, short-lived, and generated only by an authenticated session.
+      } else if (isScannerScan) {
+        const authorization = request.headers.get("Authorization");
+        const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1] ?? null;
+        const device = await getScannerDevice(token, env.DB);
+        if (!device) return json({ error: "Okuyucu yetkisi geçersiz veya iptal edilmiş." }, 401);
+        scannerDeviceId = device.id;
+      } else {
+      const authorization = request.headers.get("Authorization");
+      const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1] ?? null;
+        session = await getValidSession(token, env.SESSION_SECRET);
+        if (!session) return json({ error: "Oturum doğrulanamadı." }, 401);
       }
     }
 
     try {
-      return await handleRequest(request, env, requestOrigin ?? undefined);
+      return await handleRequest(request, env, requestOrigin ?? undefined, session, scannerDeviceId);
     } catch (error) {
       console.error("Inventory API request failed", error);
       return json({ error: "Sunucu hatası. Lütfen daha sonra tekrar deneyin." }, 500, requestOrigin ?? undefined);
