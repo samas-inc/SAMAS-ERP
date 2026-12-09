@@ -145,35 +145,56 @@ export default function ProductCatalog() {
 
     let code = "";
     let lastCharacterAt = 0;
+    let scanTimeout: number | null = null;
+    function clearScan() {
+      code = "";
+      lastCharacterAt = 0;
+      if (scanTimeout !== null) window.clearTimeout(scanTimeout);
+      scanTimeout = null;
+    }
+    function finishScan() {
+      const scannedCode = code.trim().replace(/^\*|\*$/g, "").toUpperCase();
+      clearScan();
+      if (scannedCode.startsWith("IN-") || scannedCode.startsWith("OUT-")) recordBarcodeScan(scannedCode);
+    }
     function handleScannerKey(event: KeyboardEvent) {
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select, [contenteditable='true']"))) {
-        code = "";
+        clearScan();
         return;
       }
       if (event.ctrlKey || event.altKey || event.metaKey) {
-        code = "";
+        clearScan();
         return;
       }
 
       const now = Date.now();
-      if (now - lastCharacterAt > 120) code = "";
+      if (lastCharacterAt !== 0 && now - lastCharacterAt > 1000) clearScan();
       lastCharacterAt = now;
 
       if (event.key === "Enter" || event.key === "Tab") {
-        const scannedCode = code;
-        code = "";
-        if (scannedCode.startsWith("IN-") || scannedCode.startsWith("OUT-") || scannedCode.startsWith("*IN-") || scannedCode.startsWith("*OUT-")) {
+        const normalizedCode = code.trim().replace(/^\*|\*$/g, "").toUpperCase();
+        if (normalizedCode.startsWith("IN-") || normalizedCode.startsWith("OUT-")) {
           event.preventDefault();
-          recordBarcodeScan(scannedCode);
         }
+        finishScan();
         return;
       }
-      if (event.key.length === 1 && /^[\x20-\x7E]$/.test(event.key) && code.length < 128) code += event.key;
+      if (event.key.length === 1 && /^[\x20-\x7E]$/.test(event.key) && code.length < 128) {
+        code += event.key;
+        const normalizedCode = code.trim().replace(/^\*|\*$/g, "").toUpperCase();
+        if (normalizedCode.startsWith("IN-") || normalizedCode.startsWith("OUT-")) {
+          if (scanTimeout !== null) window.clearTimeout(scanTimeout);
+          scanTimeout = window.setTimeout(finishScan, 500);
+        }
+      }
     }
 
     window.addEventListener("keydown", handleScannerKey);
-    return () => window.removeEventListener("keydown", handleScannerKey);
+    return () => {
+      window.removeEventListener("keydown", handleScannerKey);
+      clearScan();
+    };
   }, [adjustingStock, editingProduct, isCreating, movementMode, productToArchive, recordBarcodeScan, viewingProduct]);
 
   useEffect(() => () => {
