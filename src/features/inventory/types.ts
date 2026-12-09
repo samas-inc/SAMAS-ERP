@@ -24,4 +24,4 @@ export type BulkMovementLine = {
   quantity: string;
 };
 
-export type InventoryPage = "overview" | "products" | "stock" | "categories" | "movements" | "documents" | "reports";
+export type InventoryPage = "overview" | "products" | "stock" | "categories" | "movements" | "reports";
