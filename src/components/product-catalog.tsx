@@ -8,6 +8,7 @@ import {
   ChartNoAxesCombined,
   ChevronDown,
   ClipboardList,
+  FileText,
   ImagePlus,
   LayoutGrid,
   LayoutDashboard,
@@ -31,6 +32,7 @@ import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
 import { StockAdjustmentModal } from "@/features/inventory/stock-adjustment-modal";
 import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
 import { StockStatusPage } from "@/features/inventory/stock-status-page";
+import { DocumentsModule } from "@/features/inventory/documents-module";
 import { formatStockTotals, getStockLevels, getStockStatusLabel, StockLevel } from "@/features/inventory/stock-levels";
 import { InstallAppButton } from "@/features/pwa/install-app-button";
 import { useInventory } from "@/features/inventory/use-inventory-storage";
@@ -363,6 +365,7 @@ export default function ProductCatalog() {
     categories: ["ENVANTER", "Kategoriler", "Ürün kategorilerini oluştur ve düzenle."],
     movements: ["ENVANTER", "Stok hareketleri", ""],
     stock: ["ENVANTER", "Stok durumu", ""],
+    documents: ["BELGELER", "Etiket & Tutanak", "Etiketleri yazdır, teslim tutanaklarını düzenle."],
     reports: ["ANALİZ", "Raporlar", "Ürün kataloğundaki mevcut verilerin özeti."],
   } as const;
 
@@ -656,6 +659,9 @@ export default function ProductCatalog() {
           </a>
           <a className={`nav-link ${currentPage === "categories" ? "active" : ""}`} href="#categories" title="Kategoriler" onClick={() => { setCurrentPage("categories"); setIsSidebarExpanded(false); }} aria-current={currentPage === "categories" ? "page" : undefined}>
             <Tags size={18} /> <span>Kategoriler</span>
+          </a>
+          <a className={`nav-link ${currentPage === "documents" ? "active" : ""}`} href="#documents" title="Etiket ve tutanaklar" onClick={() => { setCurrentPage("documents"); setIsSidebarExpanded(false); }} aria-current={currentPage === "documents" ? "page" : undefined}>
+            <FileText size={18} /> <span>Belgeler</span>
           </a>
           <a className={`nav-link ${currentPage === "reports" ? "active" : ""}`} href="#reports" title="Raporlar" onClick={() => { setCurrentPage("reports"); setIsSidebarExpanded(false); }} aria-current={currentPage === "reports" ? "page" : undefined}>
             <ChartNoAxesCombined size={18} /> <span>Raporlar</span>
@@ -963,6 +969,7 @@ export default function ProductCatalog() {
               <span>{filteredProducts.length} üründen {filteredProducts.length} tanesi gösteriliyor</span>
             </div>
           </section>}
+          <DocumentsModule active={currentPage === "documents"} />
         </div>
       </section>
 

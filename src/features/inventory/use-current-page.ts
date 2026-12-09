@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { InventoryPage } from "./types";
 
 const CHANGE_EVENT = "samas-erp-page-change";
-const PAGES: InventoryPage[] = ["overview", "products", "stock", "categories", "movements", "reports"];
+const PAGES: InventoryPage[] = ["overview", "products", "stock", "categories", "movements", "documents", "reports"];
 function readPage(): InventoryPage {
   const hash = window.location.hash.slice(1);
   return PAGES.includes(hash as InventoryPage) ? hash as InventoryPage : "products";
