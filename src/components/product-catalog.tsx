@@ -31,7 +31,6 @@ import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
 import { StockAdjustmentModal } from "@/features/inventory/stock-adjustment-modal";
 import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
 import { StockStatusPage } from "@/features/inventory/stock-status-page";
-import { WindowsScannerPairing } from "@/features/inventory/windows-scanner-pairing";
 import { formatStockTotals, getStockLevels, getStockStatusLabel, StockLevel } from "@/features/inventory/stock-levels";
 import { InstallAppButton } from "@/features/pwa/install-app-button";
 import { useInventory } from "@/features/inventory/use-inventory-storage";
@@ -703,7 +702,6 @@ export default function ProductCatalog() {
             <section className="movement-overview-panel" aria-label="Stok hareketi özeti">
               <div className="movement-overview-heading">
                 <div><h2>Hareket özeti</h2><p>Toplam hareket ve ürün bazlı miktarlar</p></div>
-                <WindowsScannerPairing />
               </div>
               <div className="movement-summary-grid" role="group" aria-label="Hareket sayıları">
                 <article className="movement-stat-card"><span className="movement-stat-icon violet"><ClipboardList size={15} /></span><span>Toplam hareket</span><strong>{stockMovements.length}</strong></article>

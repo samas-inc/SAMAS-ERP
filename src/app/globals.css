@@ -510,35 +510,6 @@ h1, h2 { font-family: var(--font-heading); }
 .movement-overview-heading { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 12px; }
 .movement-overview-heading h2 { color: #eeedf7; font: 650 12px var(--font-heading); }
 .movement-overview-heading p { margin-top: 4px; color: #81889a; font-size: 9px; }
-.windows-scanner-control { position: relative; flex: 0 0 auto; }
-.windows-scanner-button { display: inline-flex; min-height: 30px; align-items: center; gap: 7px; padding: 0 9px; color: #c1c5d3; background: rgb(255 255 255 / 4%); border: 1px solid rgb(255 255 255 / 9%); border-radius: 7px; font: 550 9px var(--font-body); white-space: nowrap; }
-.windows-scanner-button:hover { background: rgb(255 255 255 / 7%); border-color: rgb(255 255 255 / 15%); }
-.windows-scanner-button:focus-visible { outline: 2px solid #a798ff; outline-offset: 2px; }
-.windows-scanner-indicator { width: 7px; height: 7px; flex: 0 0 auto; background: #62d99b; border-radius: 50%; box-shadow: 0 0 8px rgb(98 217 155 / 35%); }
-.windows-scanner-panel { position: absolute; top: calc(100% + 9px); right: 0; z-index: 15; width: min(390px, calc(100vw - 32px)); max-height: min(76vh, 560px); overflow: auto; padding: 15px; color: #c8cad5; background: linear-gradient(150deg, #1d2030, #11141f); border: 1px solid rgb(255 255 255 / 12%); border-radius: 12px; box-shadow: 0 18px 48px rgb(0 0 0 / 45%); }
-.windows-scanner-panel-heading, .windows-scanner-devices-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.windows-scanner-panel-heading h3 { color: #f0eef9; font: 650 12px var(--font-heading); }
-.windows-scanner-panel-heading p, .windows-scanner-footnote { margin-top: 5px; color: #9298aa; font-size: 9px; line-height: 1.55; }
-.windows-scanner-download { display: block; margin-top: 13px; padding: 9px 10px; color: #c7bcff; background: rgb(144 119 244 / 8%); border: 1px solid rgb(181 165 255 / 15%); border-radius: 7px; font-size: 10px; text-align: center; text-decoration: none; }
-.windows-scanner-download:hover { background: rgb(144 119 244 / 14%); }
-.windows-scanner-pair-button { width: 100%; margin-top: 8px; }
-.windows-scanner-pairing-code { display: grid; gap: 8px; margin-top: 10px; padding: 10px; background: rgb(7 9 16 / 32%); border: 1px solid rgb(255 255 255 / 7%); border-radius: 8px; }
-.windows-scanner-pairing-code p { color: #aeb3c2; font-size: 9px; line-height: 1.5; }
-.windows-scanner-pairing-code code { overflow-wrap: anywhere; color: #d7d2f3; font: 9px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
-.windows-scanner-pairing-code .primary-button { justify-self: start; }
-.windows-scanner-devices { margin-top: 13px; }
-.windows-scanner-devices-heading { align-items: center; padding-bottom: 6px; border-bottom: 1px solid rgb(255 255 255 / 7%); }
-.windows-scanner-devices-heading strong { color: #e3e1ed; font-size: 10px; }
-.windows-scanner-devices ul { margin: 0; padding: 0; list-style: none; }
-.windows-scanner-devices li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid rgb(255 255 255 / 5%); }
-.windows-scanner-devices li > span { display: grid; min-width: 0; gap: 3px; }
-.windows-scanner-devices li strong { overflow-wrap: anywhere; color: #d5d4df; font-size: 9px; }
-.windows-scanner-devices li small { color: #858b9d; font-size: 8px; }
-.windows-scanner-revoke { flex: 0 0 auto; color: #ffaaa4; }
-.windows-scanner-notice, .windows-scanner-error { margin-top: 9px; font-size: 9px; line-height: 1.5; }
-.windows-scanner-notice { color: #83dbaa; }
-.windows-scanner-error { color: #ffaaa4; }
-.windows-scanner-footnote { margin-bottom: 0; }
 .movement-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin: 0; padding: 0 0 12px; background: transparent; border: 0; border-bottom: 1px solid rgb(255 255 255 / 8%); border-radius: 0; }
 .movement-stat-card { display: flex; min-width: 0; min-height: 58px; align-items: center; gap: 9px; padding: 9px 13px; color: #aeb3c2; background: linear-gradient(145deg, rgb(28 31 46 / 78%), rgb(18 21 33 / 74%)); border: 1px solid var(--line); border-radius: 9px; font-size: 10px; }
 .movement-summary-grid .movement-stat-card { display: grid; grid-template-columns: 29px minmax(0, 1fr) auto; min-height: 44px; gap: 9px; padding: 5px 14px; background: transparent; border: 0; border-radius: 0; }

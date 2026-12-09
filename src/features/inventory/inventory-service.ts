@@ -1,8 +1,6 @@
 import { StockMovement } from "./types";
 
 type InventoryData = { categories: string[]; movements: StockMovement[] };
-export type ScannerPairing = { code: string; apiUrl: string; expiresAt: string };
-export type ScannerDevice = { id: string; name: string; createdAt: string; lastUsedAt: string | null };
 const CHANGE_EVENT = "samas-erp-inventory-change";
 let isRedirectingToLogin = false;
 
@@ -31,9 +29,6 @@ export async function addCategory(name: string): Promise<void> { await request("
 export async function addMovements(movements: StockMovement[]): Promise<void> { await request("stock-movements", { method: "POST", body: JSON.stringify({ movements }) }); window.dispatchEvent(new Event(CHANGE_EVENT)); }
 export async function updateMovement(movement: StockMovement): Promise<void> { await request(`stock-movements/${encodeURIComponent(movement.id)}`, { method: "PUT", body: JSON.stringify(movement) }); window.dispatchEvent(new Event(CHANGE_EVENT)); }
 export async function deleteMovement(id: string): Promise<void> { await request(`stock-movements/${encodeURIComponent(id)}`, { method: "DELETE" }); window.dispatchEvent(new Event(CHANGE_EVENT)); }
-export async function createScannerPairing(): Promise<ScannerPairing> { return request("scanner-pairings", { method: "POST", body: "{}" }); }
-export async function getScannerDevices(): Promise<ScannerDevice[]> { const result = await request<{ devices: ScannerDevice[] }>("scanner-devices"); return result.devices; }
-export async function revokeScannerDevice(id: string): Promise<void> { await request(`scanner-devices/${encodeURIComponent(id)}`, { method: "DELETE" }); }
 export function subscribeInventory(listener: () => void) { window.addEventListener(CHANGE_EVENT, listener); return () => window.removeEventListener(CHANGE_EVENT, listener); }
 
 const legacyKeys = ["samas-erp-categories", "samas-erp-stock-movements"];
