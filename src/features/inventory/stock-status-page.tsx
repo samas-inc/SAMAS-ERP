@@ -13,7 +13,12 @@ type StockStatusPageProps = {
 
 export function StockStatusPage({ products, movements, isLoading, onAdjust }: StockStatusPageProps) {
   const [search, setSearch] = useState("");
-  const stockLevels = useMemo(() => getStockLevels(products, movements), [products, movements]);
+  const stockLevels = useMemo(
+    () => getStockLevels(products, movements).sort(
+      (a, b) => b.quantity - a.quantity || a.product.name.localeCompare(b.product.name, "tr"),
+    ),
+    [products, movements],
+  );
   const totalStock = formatStockTotals(stockLevels);
   const query = search.trim().toLocaleLowerCase("tr-TR");
   const filteredLevels = stockLevels.filter(({ product }) => !query || `${product.name} ${product.sku} ${product.category}`.toLocaleLowerCase("tr-TR").includes(query));
