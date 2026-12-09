@@ -42,6 +42,32 @@ function normalizeBarcodeScan(value: string) {
 }
 
 const movementQuantityFormatter = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 3 });
+type MovementPeriod = "all" | "day" | "week" | "month" | "year";
+
+const movementPeriodOptions: { value: MovementPeriod; label: string }[] = [
+  { value: "all", label: "Tümü" },
+  { value: "day", label: "Günlük" },
+  { value: "week", label: "Haftalık" },
+  { value: "month", label: "Aylık" },
+  { value: "year", label: "Yıllık" },
+];
+
+function getMovementPeriodRange(period: MovementPeriod, currentDate: Date) {
+  if (period === "all") return null;
+
+  const start = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate());
+  if (period === "week") start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  else if (period === "month") start.setDate(1);
+  else if (period === "year") start.setMonth(0, 1);
+
+  const end = new Date(start);
+  if (period === "day") end.setDate(end.getDate() + 1);
+  else if (period === "week") end.setDate(end.getDate() + 7);
+  else if (period === "month") end.setMonth(end.getMonth() + 1, 1);
+  else end.setFullYear(end.getFullYear() + 1, 0, 1);
+
+  return { start, end };
+}
 
 function ProductThumbnail({ imageUrl, className }: { imageUrl: string | null; className: string }) {
   return <span className={`product-thumbnail ${className}`} aria-hidden="true">
@@ -77,6 +103,8 @@ export default function ProductCatalog() {
   const [newCategoryName, setNewCategoryName] = useState("");
   const [categoryError, setCategoryError] = useState("");
   const [movementMode, setMovementMode] = useState<"in" | "out" | "bulk" | "edit" | null>(null);
+  const [movementPeriod, setMovementPeriod] = useState<MovementPeriod>("all");
+  const [movementPeriodRange, setMovementPeriodRange] = useState<{ start: Date; end: Date } | null>(null);
   const [editingMovementId, setEditingMovementId] = useState("");
   const [movementProductId, setMovementProductId] = useState("");
   const [movementType, setMovementType] = useState<"in" | "out">("in");
@@ -279,8 +307,16 @@ export default function ProductCatalog() {
   const categorizedProductCount = products.filter((product) => product.category.trim()).length;
   const uncategorizedProductCount = products.length - categorizedProductCount;
   const configuredPrices = products.filter((product) => product.salePriceCents !== null);
-  const inboundMovementCount = stockMovements.filter((movement) => movement.type === "in").length;
-  const outboundMovementCount = stockMovements.filter((movement) => movement.type === "out").length;
+  const periodMovements = useMemo(() => {
+    const range = movementPeriodRange;
+    if (!range) return stockMovements;
+    return stockMovements.filter((movement) => {
+      const occurredAt = new Date(movement.occurredAt);
+      return !Number.isNaN(occurredAt.getTime()) && occurredAt >= range.start && occurredAt < range.end;
+    });
+  }, [movementPeriodRange, stockMovements]);
+  const inboundMovementCount = periodMovements.filter((movement) => movement.type === "in").length;
+  const outboundMovementCount = periodMovements.filter((movement) => movement.type === "out").length;
   const movementBalancesAfter = useMemo(() => {
     const balances = new Map<string, number>();
     const balancesAfter = new Map<string, number>();
@@ -296,7 +332,7 @@ export default function ProductCatalog() {
   const productMovementTotals = useMemo(() => {
     const productsById = new Map(products.map((product) => [product.id, product]));
     const totalsByProduct = new Map<string, { productId: string; name: string; imageUrl: string | null; unit: string; inbound: number; outbound: number }>();
-    for (const movement of stockMovements) {
+    for (const movement of periodMovements) {
       const product = productsById.get(movement.productId);
       const total = totalsByProduct.get(movement.productId) ?? {
         productId: movement.productId,
@@ -311,7 +347,7 @@ export default function ProductCatalog() {
       totalsByProduct.set(movement.productId, total);
     }
     return [...totalsByProduct.values()];
-  }, [products, stockMovements]);
+  }, [periodMovements, products]);
   const inboundProductTotals = productMovementTotals
     .filter((total) => total.inbound > 0)
     .sort((a, b) => b.inbound - a.inbound || a.name.localeCompare(b.name, "tr"));
@@ -701,21 +737,33 @@ export default function ProductCatalog() {
           {currentPage === "movements" && <>
             <section className="movement-overview-panel" aria-label="Stok hareketi özeti">
               <div className="movement-overview-heading">
-                <div><h2>Hareket özeti</h2><p>Toplam hareket ve ürün bazlı miktarlar</p></div>
+                <div><h2>Hareket özeti</h2><p>Seçilen döneme göre hareketler</p></div>
+                <div className="movement-period-filter" role="group" aria-label="Hareket dönemi">
+                  {movementPeriodOptions.map((option) => <button
+                    key={option.value}
+                    type="button"
+                    className={`movement-period-option${movementPeriod === option.value ? " active" : ""}`}
+                    aria-pressed={movementPeriod === option.value}
+                    onClick={() => {
+                      setMovementPeriod(option.value);
+                      setMovementPeriodRange(getMovementPeriodRange(option.value, new Date()));
+                    }}
+                  >{option.label}</button>)}
+                </div>
               </div>
               <div className="movement-summary-grid" role="group" aria-label="Hareket sayıları">
-                <article className="movement-stat-card"><span className="movement-stat-icon violet"><ClipboardList size={15} /></span><span>Toplam hareket</span><strong>{stockMovements.length}</strong></article>
+                <article className="movement-stat-card"><span className="movement-stat-icon violet"><ClipboardList size={15} /></span><span>Toplam hareket</span><strong>{periodMovements.length}</strong></article>
                 <article className="movement-stat-card"><span className="movement-stat-icon green"><ArrowDownToLine size={15} /></span><span>Giriş</span><strong>{inboundMovementCount}</strong></article>
                 <article className="movement-stat-card"><span className="movement-stat-icon coral"><ArrowUpRight size={15} /></span><span>Çıkış</span><strong>{outboundMovementCount}</strong></article>
               </div>
               <div className="movement-product-summary-grid" role="group" aria-label="Ürün bazlı giriş ve çıkış miktarları">
                 <article className="movement-product-summary-card inbound">
                   <div className="movement-product-summary-heading"><span className="movement-stat-icon green"><ArrowDownToLine size={15} /></span><h3>Giriş yapılan ürünler</h3></div>
-                  {inboundProductTotals.length ? <ul className="movement-product-summary-list">{inboundProductTotals.map((total) => <li key={total.productId}><ProductThumbnail imageUrl={total.imageUrl} className="movement-product-summary-thumbnail" /><span className="movement-product-summary-name" title={total.name}>{total.name}</span><strong>{movementQuantityFormatter.format(total.inbound)}{total.unit ? ` ${total.unit}` : ""}</strong></li>)}</ul> : <p className="movement-product-summary-empty">Henüz giriş hareketi yok.</p>}
+                  {inboundProductTotals.length ? <ul className="movement-product-summary-list">{inboundProductTotals.map((total) => <li key={total.productId}><ProductThumbnail imageUrl={total.imageUrl} className="movement-product-summary-thumbnail" /><span className="movement-product-summary-name" title={total.name}>{total.name}</span><strong>{movementQuantityFormatter.format(total.inbound)}{total.unit ? ` ${total.unit}` : ""}</strong></li>)}</ul> : <p className="movement-product-summary-empty">{movementPeriod === "all" ? "Henüz giriş hareketi yok." : "Bu dönemde giriş hareketi yok."}</p>}
                 </article>
                 <article className="movement-product-summary-card outbound">
                   <div className="movement-product-summary-heading"><span className="movement-stat-icon coral"><ArrowUpRight size={15} /></span><h3>Çıkış yapılan ürünler</h3></div>
-                  {outboundProductTotals.length ? <ul className="movement-product-summary-list">{outboundProductTotals.map((total) => <li key={total.productId}><ProductThumbnail imageUrl={total.imageUrl} className="movement-product-summary-thumbnail" /><span className="movement-product-summary-name" title={total.name}>{total.name}</span><strong>{movementQuantityFormatter.format(total.outbound)}{total.unit ? ` ${total.unit}` : ""}</strong></li>)}</ul> : <p className="movement-product-summary-empty">Henüz çıkış hareketi yok.</p>}
+                  {outboundProductTotals.length ? <ul className="movement-product-summary-list">{outboundProductTotals.map((total) => <li key={total.productId}><ProductThumbnail imageUrl={total.imageUrl} className="movement-product-summary-thumbnail" /><span className="movement-product-summary-name" title={total.name}>{total.name}</span><strong>{movementQuantityFormatter.format(total.outbound)}{total.unit ? ` ${total.unit}` : ""}</strong></li>)}</ul> : <p className="movement-product-summary-empty">{movementPeriod === "all" ? "Henüz çıkış hareketi yok." : "Bu dönemde çıkış hareketi yok."}</p>}
                 </article>
               </div>
             </section>
@@ -725,8 +773,8 @@ export default function ProductCatalog() {
               <button className="movement-action-card bulk" onClick={() => openMovementForm("bulk")} disabled={!products.length}><span className="movement-action-icon"><Boxes size={19} /></span><strong>Toplu hareket</strong></button>
             </section>
             <section className="catalog-panel movement-page-panel">
-            <div className="catalog-heading"><div><h2>Hareket geçmişi <span className="table-count">{stockMovements.length}</span></h2></div></div>
-            {stockMovements.length ? <div className="table-scroll"><table className="product-table movement-table"><thead><tr><th>TARİH</th><th>ÜRÜN</th><th>İŞLEM</th><th>MİKTAR</th><th>AÇIKLAMA</th><th><span className="sr-only">İşlemler</span></th></tr></thead><tbody>{[...stockMovements].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).map((movement) => {
+            <div className="catalog-heading"><div><h2>Hareket geçmişi <span className="table-count">{periodMovements.length}</span></h2></div></div>
+            {periodMovements.length ? <div className="table-scroll"><table className="product-table movement-table"><thead><tr><th>TARİH</th><th>ÜRÜN</th><th>İŞLEM</th><th>MİKTAR</th><th>AÇIKLAMA</th><th><span className="sr-only">İşlemler</span></th></tr></thead><tbody>{[...periodMovements].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).map((movement) => {
               const product = products.find((item) => item.id === movement.productId);
               const unitLabel = product?.unit ? ` ${product.unit}` : "";
               const balanceAfter = movementBalancesAfter.get(movement.id) ?? 0;
@@ -738,7 +786,7 @@ export default function ProductCatalog() {
                 <td className="movement-note-cell" data-label="Açıklama">{movement.note || <span className="muted-cell">—</span>}</td>
                 <td data-label="İşlemler"><button className="row-action" onClick={() => editMovement(movement)}>Düzenle</button></td>
               </tr>;
-            })}</tbody></table></div> : <div className="overview-empty"><strong>Henüz stok hareketi yok</strong><button className="text-button" onClick={() => openMovementForm("in")} disabled={!products.length}><Plus size={14} /> İlk hareketi ekle</button></div>}
+            })}</tbody></table></div> : stockMovements.length ? <div className="overview-empty"><strong>Bu dönemde stok hareketi yok.</strong></div> : <div className="overview-empty"><strong>Henüz stok hareketi yok</strong><button className="text-button" onClick={() => openMovementForm("in")} disabled={!products.length}><Plus size={14} /> İlk hareketi ekle</button></div>}
             </section>
           </>}
 
