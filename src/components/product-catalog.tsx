@@ -24,7 +24,7 @@ import Image from "next/image";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCurrency, Product } from "@/lib/products";
 import { BarcodeLabel, barcodeValue } from "@/features/inventory/barcode";
-import { addCategory as addCategoryRequest, addMovements, updateMovement } from "@/features/inventory/inventory-service";
+import { addCategory as addCategoryRequest, addMovements, deleteMovement as deleteMovementRequest, updateMovement } from "@/features/inventory/inventory-service";
 import { archiveProductRequest, getErrorMessage, priceToInput, requestProducts, saveProductRequest, toProductInput } from "@/features/inventory/product-service";
 import { prepareProductImage, uploadProductImage } from "@/features/inventory/product-images";
 import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
@@ -39,6 +39,32 @@ import { BulkMovementLine, ProductDraft, StockMovement } from "@/features/invent
 
 function normalizeBarcodeScan(value: string) {
   return value.trim().replace(/^\*|\*$/g, "").toUpperCase().replace(/^(IN|OUT)\*/, "$1-");
+}
+
+type BarcodeSerialPort = {
+  open(options: { baudRate: number }): Promise<void>;
+  close(): Promise<void>;
+  readable: ReadableStream<Uint8Array> | null;
+  getInfo(): { usbVendorId?: number; usbProductId?: number };
+};
+
+type BarcodeSerialApi = {
+  requestPort(): Promise<BarcodeSerialPort>;
+  getPorts(): Promise<BarcodeSerialPort[]>;
+};
+
+function getBarcodeSerialApi(): BarcodeSerialApi | null {
+  if (typeof navigator === "undefined" || !("serial" in navigator)) return null;
+  return (navigator as Navigator & { serial: BarcodeSerialApi }).serial;
+}
+
+const movementQuantityFormatter = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 3 });
+
+function ProductThumbnail({ imageUrl, className }: { imageUrl: string | null; className: string }) {
+  return <span className={`product-thumbnail ${className}`} aria-hidden="true">
+    <span className="product-thumbnail-fallback"><Package size={15} /></span>
+    {imageUrl && <img src={imageUrl} alt="" loading="lazy" decoding="async" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+  </span>;
 }
 
 export default function ProductCatalog() {
@@ -56,6 +82,11 @@ export default function ProductCatalog() {
   const [scanFeedback, setScanFeedback] = useState<{ message: string; kind: "success" | "error" } | null>(null);
   const scanFeedbackTimer = useRef<number | null>(null);
   const scanQueue = useRef<Promise<void>>(Promise.resolve());
+  const serialPortRef = useRef<BarcodeSerialPort | null>(null);
+  const serialReaderRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
+  const serialStartingRef = useRef(false);
+  const [isSerialScannerConnected, setIsSerialScannerConnected] = useState(false);
+  const [isSerialScannerStarting, setIsSerialScannerStarting] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [viewingProduct, setViewingProduct] = useState<Product | null>(null);
   const [skuPreview, setSkuPreview] = useState("");
@@ -76,6 +107,7 @@ export default function ProductCatalog() {
   const [movementNote, setMovementNote] = useState("");
   const [bulkLines, setBulkLines] = useState<BulkMovementLine[]>([]);
   const [movementError, setMovementError] = useState("");
+  const [isDeletingMovement, setIsDeletingMovement] = useState(false);
   const [adjustingStock, setAdjustingStock] = useState<StockLevel | null>(null);
   const [stockTargetQuantity, setStockTargetQuantity] = useState("");
   const [productStockQuantity, setProductStockQuantity] = useState("0");
@@ -125,6 +157,162 @@ export default function ProductCatalog() {
       }
     });
   }, [isLoading, products, showScanFeedback]);
+
+  const readSerialScanner = useCallback(async (port: BarcodeSerialPort, reader: ReadableStreamDefaultReader<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    let code = "";
+    let idleTimer: number | null = null;
+    const finishScan = () => {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      idleTimer = null;
+      const scannedCode = code;
+      code = "";
+      const normalizedCode = normalizeBarcodeScan(scannedCode);
+      if (normalizedCode.startsWith("IN-") || normalizedCode.startsWith("OUT-")) recordBarcodeScan(scannedCode);
+    };
+    const consumeText = (text: string) => {
+      for (const character of text) {
+        if (character === "\r" || character === "\n" || character === "\t") {
+          finishScan();
+        } else if (/^[\x20-\x7E]$/.test(character) && code.length < 128) {
+          code += character;
+          if (idleTimer !== null) window.clearTimeout(idleTimer);
+          idleTimer = window.setTimeout(finishScan, 500);
+        }
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) consumeText(decoder.decode(value, { stream: true }));
+      }
+      consumeText(decoder.decode());
+    } catch (readError) {
+      if (serialPortRef.current === port) showScanFeedback(`Barkod okuyucu bağlantısı kesildi: ${getErrorMessage(readError)}`, "error");
+    } finally {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      if (serialReaderRef.current === reader) serialReaderRef.current = null;
+      reader.releaseLock();
+      if (serialPortRef.current === port) {
+        serialPortRef.current = null;
+        setIsSerialScannerConnected(false);
+      }
+      try {
+        await port.close();
+      } catch (closeError) {
+        if (serialPortRef.current !== port) showScanFeedback(`Barkod okuyucu bağlantısı kapatılamadı: ${getErrorMessage(closeError)}`, "error");
+      }
+    }
+  }, [recordBarcodeScan, showScanFeedback]);
+
+  const startSerialScanner = useCallback(async (port: BarcodeSerialPort) => {
+    if (serialPortRef.current || serialStartingRef.current) return;
+    serialStartingRef.current = true;
+    let opened = false;
+    try {
+      await port.open({ baudRate: 9600 });
+      opened = true;
+      if (!port.readable) throw new Error("Seri porttan veri okunamıyor. Okuyucunun USB-Seri/COM modunda olduğundan emin olun.");
+      const reader = port.readable.getReader();
+      serialPortRef.current = port;
+      serialReaderRef.current = reader;
+      setIsSerialScannerConnected(true);
+      showScanFeedback("USB-Seri barkod okuyucusu bağlandı. Arka planda tarama etkin.", "success");
+      void readSerialScanner(port, reader);
+    } catch (connectionError) {
+      if (opened) {
+        try {
+          await port.close();
+        } catch (closeError) {
+          showScanFeedback(`Barkod okuyucu bağlantısı kapatılamadı: ${getErrorMessage(closeError)}`, "error");
+        }
+      }
+      throw connectionError;
+    } finally {
+      serialStartingRef.current = false;
+    }
+  }, [readSerialScanner, showScanFeedback]);
+
+  const connectSerialScanner = useCallback(async () => {
+    const serial = getBarcodeSerialApi();
+    if (!serial) {
+      showScanFeedback("Arka plan taraması için Web Serial destekleyen Chromium tabanlı bir tarayıcı kullanın.", "error");
+      return;
+    }
+    setIsSerialScannerStarting(true);
+    try {
+      const port = await serial.requestPort();
+      await startSerialScanner(port);
+      const info = port.getInfo();
+      try {
+        window.localStorage.setItem("samas-erp-serial-scanner", JSON.stringify({
+          enabled: true,
+          usbVendorId: info.usbVendorId ?? null,
+          usbProductId: info.usbProductId ?? null,
+        }));
+      } catch (storageError) {
+        showScanFeedback(`Okuyucu bağlı; otomatik yeniden bağlanma ayarı kaydedilemedi: ${getErrorMessage(storageError)}`, "error");
+      }
+    } catch (connectionError) {
+      if (!(connectionError instanceof DOMException && connectionError.name === "NotFoundError")) {
+        showScanFeedback(`Barkod okuyucu bağlanamadı: ${getErrorMessage(connectionError)}`, "error");
+      }
+    } finally {
+      setIsSerialScannerStarting(false);
+    }
+  }, [showScanFeedback, startSerialScanner]);
+
+  const disconnectSerialScanner = useCallback(async () => {
+    try {
+      window.localStorage.removeItem("samas-erp-serial-scanner");
+      serialPortRef.current = null;
+      setIsSerialScannerConnected(false);
+      await serialReaderRef.current?.cancel();
+    } catch (disconnectError) {
+      showScanFeedback(`Barkod okuyucu bağlantısı kesilemedi: ${getErrorMessage(disconnectError)}`, "error");
+    }
+  }, [showScanFeedback]);
+
+  useEffect(() => {
+    const serial = getBarcodeSerialApi();
+    if (!serial) return;
+    let active = true;
+    const reconnectAuthorizedScanner = async () => {
+      let saved: { enabled?: boolean; usbVendorId?: number | null; usbProductId?: number | null } | null;
+      try {
+        saved = JSON.parse(window.localStorage.getItem("samas-erp-serial-scanner") || "null") as typeof saved;
+      } catch (storageError) {
+        showScanFeedback(`Okuyucu ayarları okunamadı: ${getErrorMessage(storageError)}`, "error");
+        return;
+      }
+      if (!saved?.enabled || serialPortRef.current) return;
+      try {
+        const ports = await serial.getPorts();
+        if (!active || !ports.length) return;
+        const matches = ports.filter((port) => {
+          const info = port.getInfo();
+          return info.usbVendorId === saved.usbVendorId && info.usbProductId === saved.usbProductId;
+        });
+        const port = matches.length === 1 ? matches[0] : ports.length === 1 ? ports[0] : null;
+        if (!port) {
+          showScanFeedback("Birden fazla seri cihaz yetkilendirilmiş. Okuyucuyu yeniden seçmek için bağlantı düğmesine basın.", "error");
+          return;
+        }
+        await startSerialScanner(port);
+      } catch (connectionError) {
+        if (active) showScanFeedback(`Barkod okuyucu otomatik bağlanamadı: ${getErrorMessage(connectionError)}`, "error");
+      }
+    };
+    void reconnectAuthorizedScanner();
+    return () => { active = false; };
+  }, [showScanFeedback, startSerialScanner]);
+
+  useEffect(() => () => {
+    const reader = serialReaderRef.current;
+    if (reader) void reader.cancel().catch((closeError: unknown) => console.error("Could not stop the serial barcode reader.", closeError));
+  }, []);
 
   useEffect(() => {
     try { ["samas-erp-current-page", "samas-erp-product-view", "samas-erp-product-view-desktop", "samas-erp-product-view-mobile"].forEach((key) => window.localStorage.removeItem(key)); } catch { /* Local storage is optional. */ }
@@ -271,6 +459,43 @@ export default function ProductCatalog() {
   const configuredPrices = products.filter((product) => product.salePriceCents !== null);
   const inboundMovementCount = stockMovements.filter((movement) => movement.type === "in").length;
   const outboundMovementCount = stockMovements.filter((movement) => movement.type === "out").length;
+  const movementBalancesAfter = useMemo(() => {
+    const balances = new Map<string, number>();
+    const balancesAfter = new Map<string, number>();
+    const chronologicalMovements = [...stockMovements].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+    for (const movement of chronologicalMovements) {
+      const currentBalance = balances.get(movement.productId) ?? 0;
+      const updatedBalance = currentBalance + (movement.type === "in" ? movement.quantity : -movement.quantity);
+      balances.set(movement.productId, updatedBalance);
+      balancesAfter.set(movement.id, updatedBalance);
+    }
+    return balancesAfter;
+  }, [stockMovements]);
+  const productMovementTotals = useMemo(() => {
+    const productsById = new Map(products.map((product) => [product.id, product]));
+    const totalsByProduct = new Map<string, { productId: string; name: string; imageUrl: string | null; unit: string; inbound: number; outbound: number }>();
+    for (const movement of stockMovements) {
+      const product = productsById.get(movement.productId);
+      const total = totalsByProduct.get(movement.productId) ?? {
+        productId: movement.productId,
+        name: product?.name ?? "Arşivlenmiş ürün",
+        imageUrl: product?.imageUrl ?? null,
+        unit: product?.unit ?? "",
+        inbound: 0,
+        outbound: 0,
+      };
+      if (movement.type === "in") total.inbound += movement.quantity;
+      else total.outbound += movement.quantity;
+      totalsByProduct.set(movement.productId, total);
+    }
+    return [...totalsByProduct.values()];
+  }, [products, stockMovements]);
+  const inboundProductTotals = productMovementTotals
+    .filter((total) => total.inbound > 0)
+    .sort((a, b) => b.inbound - a.inbound || a.name.localeCompare(b.name, "tr"));
+  const outboundProductTotals = productMovementTotals
+    .filter((total) => total.outbound > 0)
+    .sort((a, b) => b.outbound - a.outbound || a.name.localeCompare(b.name, "tr"));
   const catalogValue = products.reduce((total, product) => total + (product.salePriceCents ?? 0), 0);
   const pageTitles = {
     overview: ["GENEL BAKIŞ", "Genel bakış", "Envanterinin güncel görünümü."],
@@ -331,10 +556,26 @@ export default function ProductCatalog() {
     try {
       if (edit) await updateMovement(next[0]);
       else await addMovements(next);
-    setMovementMode(null);
-    setEditingMovementId("");
-    setMovementError("");
+      setMovementMode(null);
+      setEditingMovementId("");
+      setMovementError("");
     } catch (error) { setMovementError(getErrorMessage(error)); }
+  }
+
+  async function deleteEditingMovement() {
+    if (!editingMovementId || isDeletingMovement) return;
+    setIsDeletingMovement(true);
+    setMovementError("");
+    try {
+      await deleteMovementRequest(editingMovementId);
+      setMovementMode(null);
+      setEditingMovementId("");
+      setMovementError("");
+    } catch (error) {
+      setMovementError(getErrorMessage(error));
+    } finally {
+      setIsDeletingMovement(false);
+    }
   }
 
   function openStockAdjustment(level: StockLevel) {
@@ -619,11 +860,15 @@ export default function ProductCatalog() {
               </div>
               {isAddingCategory && <div className="category-create-row"><label className="form-field"><span>Yeni kategori adı</span><input autoFocus maxLength={80} value={newCategoryName} onChange={(event) => { setNewCategoryName(event.target.value); setCategoryError(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCategory(); } }} placeholder="Örn. Elektronik" /></label><button type="button" className="primary-button" onClick={addCategory}><Plus size={15} /> Ekle</button><button type="button" className="secondary-button" onClick={() => { setIsAddingCategory(false); setCategoryError(""); }}>Vazgeç</button>{categoryError && <span className="category-form-error" role="alert">{categoryError}</span>}</div>}
               {categories.length ? filteredCategories.length ? <div className="category-card-grid">{filteredCategories.map((category) => {
-                const productCount = products.filter((product) => product.category === category).length;
+                const categoryProducts = products.filter((product) => product.category === category);
+                const productCount = categoryProducts.length;
                 const productShare = products.length ? Math.round((productCount / products.length) * 100) : 0;
                 return <a className="category-card" key={category} href="#products" onClick={() => setCategoryFilter(category)} aria-label={`${category} kategorisindeki ${productCount} ürünü görüntüle`}>
-                  <div className="category-card-top"><span className="category-card-icon"><Tags size={17} /></span><span className="category-product-count">{productCount} ürün</span></div>
-                  <strong>{category}</strong>
+                  <div className="category-card-top"><span className="category-card-icon"><Tags size={16} /></span><div className="category-card-heading"><strong>{category}</strong><span className="category-product-count">{productCount} ürün</span></div></div>
+                  <div className="category-card-preview" aria-hidden="true">
+                    {categoryProducts.slice(0, 3).map((product) => <ProductThumbnail key={product.id} imageUrl={product.imageUrl} className="category-product-preview" />)}
+                    {productCount > 3 && <span className="category-card-preview-more">+{productCount - 3}</span>}
+                  </div>
                   <span className="category-card-progress" aria-hidden="true"><span style={{ width: `${productShare}%` }} /></span>
                   <span className="category-card-action">Ürünleri görüntüle <ArrowUpRight size={14} /></span>
                 </a>;
@@ -632,20 +877,50 @@ export default function ProductCatalog() {
           </>}
 
           {currentPage === "movements" && <>
-            <section className="movement-summary-grid" aria-label="Stok hareketi özeti">
-              <article className="movement-stat-card"><span className="movement-stat-icon violet"><ClipboardList size={15} /></span><span>Toplam hareket</span><strong>{stockMovements.length}</strong></article>
-              <article className="movement-stat-card"><span className="movement-stat-icon green"><ArrowDownToLine size={15} /></span><span>Giriş</span><strong>{inboundMovementCount}</strong></article>
-              <article className="movement-stat-card"><span className="movement-stat-icon coral"><ArrowUpRight size={15} /></span><span>Çıkış</span><strong>{outboundMovementCount}</strong></article>
+            <section className="movement-overview-panel" aria-label="Stok hareketi özeti">
+              <div className="movement-overview-heading">
+                <div><h2>Hareket özeti</h2><p>Toplam hareket ve ürün bazlı miktarlar</p></div>
+                <button type="button" className={`serial-scanner-button${isSerialScannerConnected ? " connected" : ""}`} onClick={() => { if (isSerialScannerConnected) void disconnectSerialScanner(); else void connectSerialScanner(); }} disabled={isSerialScannerStarting} title="Arka plan taraması için Netum okuyucuyu USB-Seri/COM moduna alın.">
+                  <span className="serial-scanner-indicator" aria-hidden="true" />
+                  {isSerialScannerStarting ? "Bağlanıyor..." : isSerialScannerConnected ? "COM okuyucu bağlı · kes" : "COM okuyucu bağla"}
+                </button>
+              </div>
+              <div className="movement-summary-grid" role="group" aria-label="Hareket sayıları">
+                <article className="movement-stat-card"><span className="movement-stat-icon violet"><ClipboardList size={15} /></span><span>Toplam hareket</span><strong>{stockMovements.length}</strong></article>
+                <article className="movement-stat-card"><span className="movement-stat-icon green"><ArrowDownToLine size={15} /></span><span>Giriş</span><strong>{inboundMovementCount}</strong></article>
+                <article className="movement-stat-card"><span className="movement-stat-icon coral"><ArrowUpRight size={15} /></span><span>Çıkış</span><strong>{outboundMovementCount}</strong></article>
+              </div>
+              <div className="movement-product-summary-grid" role="group" aria-label="Ürün bazlı giriş ve çıkış miktarları">
+                <article className="movement-product-summary-card inbound">
+                  <div className="movement-product-summary-heading"><span className="movement-stat-icon green"><ArrowDownToLine size={15} /></span><h3>Giriş yapılan ürünler</h3></div>
+                  {inboundProductTotals.length ? <ul className="movement-product-summary-list">{inboundProductTotals.map((total) => <li key={total.productId}><ProductThumbnail imageUrl={total.imageUrl} className="movement-product-summary-thumbnail" /><span className="movement-product-summary-name" title={total.name}>{total.name}</span><strong>{movementQuantityFormatter.format(total.inbound)}{total.unit ? ` ${total.unit}` : ""}</strong></li>)}</ul> : <p className="movement-product-summary-empty">Henüz giriş hareketi yok.</p>}
+                </article>
+                <article className="movement-product-summary-card outbound">
+                  <div className="movement-product-summary-heading"><span className="movement-stat-icon coral"><ArrowUpRight size={15} /></span><h3>Çıkış yapılan ürünler</h3></div>
+                  {outboundProductTotals.length ? <ul className="movement-product-summary-list">{outboundProductTotals.map((total) => <li key={total.productId}><ProductThumbnail imageUrl={total.imageUrl} className="movement-product-summary-thumbnail" /><span className="movement-product-summary-name" title={total.name}>{total.name}</span><strong>{movementQuantityFormatter.format(total.outbound)}{total.unit ? ` ${total.unit}` : ""}</strong></li>)}</ul> : <p className="movement-product-summary-empty">Henüz çıkış hareketi yok.</p>}
+                </article>
+              </div>
             </section>
             <section className="movement-action-grid" aria-label="Yeni stok hareketi">
               <button className="movement-action-card inbound" onClick={() => openMovementForm("in")} disabled={!products.length}><span className="movement-action-icon"><ArrowDownToLine size={19} /></span><strong>Giriş</strong></button>
               <button className="movement-action-card outbound" onClick={() => openMovementForm("out")} disabled={!products.length}><span className="movement-action-icon"><ArrowUpRight size={19} /></span><strong>Çıkış</strong></button>
               <button className="movement-action-card bulk" onClick={() => openMovementForm("bulk")} disabled={!products.length}><span className="movement-action-icon"><Boxes size={19} /></span><strong>Toplu hareket</strong></button>
             </section>
-            <p className="barcode-scan-hint">Barkod okutucu hazır · IN etiketi 1 birim ekler, OUT etiketi 1 birim düşer. Okutma sırasında metin alanı seçili olmamalı.</p>
             <section className="catalog-panel movement-page-panel">
             <div className="catalog-heading"><div><h2>Hareket geçmişi <span className="table-count">{stockMovements.length}</span></h2></div></div>
-            {stockMovements.length ? <div className="table-scroll"><table className="product-table movement-table"><thead><tr><th>TARİH</th><th>ÜRÜN</th><th>İŞLEM</th><th>MİKTAR</th><th>AÇIKLAMA</th><th><span className="sr-only">İşlemler</span></th></tr></thead><tbody>{[...stockMovements].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).map((movement) => { const product = products.find((item) => item.id === movement.productId); return <tr key={movement.id}><td>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(movement.occurredAt))}</td><td><div className="movement-product-cell"><strong>{product?.name ?? "Arşivlenmiş ürün"}</strong><span className="sku-code">{product?.sku ?? "—"}</span></div></td><td><span className={`movement-badge ${movement.type}`}>{movement.type === "in" ? "Giriş" : "Çıkış"}</span></td><td>{movement.quantity} {product?.unit ?? ""}</td><td className="movement-note-cell">{movement.note || <span className="muted-cell">—</span>}</td><td><button className="row-action" onClick={() => editMovement(movement)}>Düzenle</button></td></tr>; })}</tbody></table></div> : <div className="overview-empty"><strong>Henüz stok hareketi yok</strong><button className="text-button" onClick={() => openMovementForm("in")} disabled={!products.length}><Plus size={14} /> İlk hareketi ekle</button></div>}
+            {stockMovements.length ? <div className="table-scroll"><table className="product-table movement-table"><thead><tr><th>TARİH</th><th>ÜRÜN</th><th>İŞLEM</th><th>MİKTAR</th><th>AÇIKLAMA</th><th><span className="sr-only">İşlemler</span></th></tr></thead><tbody>{[...stockMovements].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).map((movement) => {
+              const product = products.find((item) => item.id === movement.productId);
+              const unitLabel = product?.unit ? ` ${product.unit}` : "";
+              const balanceAfter = movementBalancesAfter.get(movement.id) ?? 0;
+              return <tr key={movement.id} className={`movement-history-row ${movement.type}`}>
+                <td data-label="Tarih">{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(movement.occurredAt))}</td>
+                <td data-label="Ürün"><div className="movement-product-cell"><ProductThumbnail imageUrl={product?.imageUrl ?? null} className="movement-history-thumbnail" /><strong>{product?.name ?? "Arşivlenmiş ürün"}</strong></div></td>
+                <td data-label="İşlem"><span className={`movement-badge ${movement.type}`}>{movement.type === "in" ? "Giriş" : "Çıkış"}</span></td>
+                <td data-label="Miktar"><div className="movement-quantity-cell"><strong>{movementQuantityFormatter.format(movement.quantity)}{unitLabel}</strong><span>Kalan stok: {movementQuantityFormatter.format(balanceAfter)}{unitLabel}</span></div></td>
+                <td className="movement-note-cell" data-label="Açıklama">{movement.note || <span className="muted-cell">—</span>}</td>
+                <td data-label="İşlemler"><button className="row-action" onClick={() => editMovement(movement)}>Düzenle</button></td>
+              </tr>;
+            })}</tbody></table></div> : <div className="overview-empty"><strong>Henüz stok hareketi yok</strong><button className="text-button" onClick={() => openMovementForm("in")} disabled={!products.length}><Plus size={14} /> İlk hareketi ekle</button></div>}
             </section>
           </>}
 
@@ -740,7 +1015,7 @@ export default function ProductCatalog() {
                 <tbody>
                   {filteredStockLevels.map(({ product, quantity, status }) => (
                       <tr key={product.id}>
-                        <td>
+                        <td data-label="Ürün">
                           <div className="product-name-cell">
                             <span className="product-avatar">
                               <span className="product-avatar-fallback" aria-hidden="true">{product.name.trim().charAt(0).toLocaleUpperCase("tr-TR")}</span>
@@ -755,13 +1030,13 @@ export default function ProductCatalog() {
                             </span>
                           </div>
                         </td>
-                        <td><span className="sku-code">{product.sku}</span></td>
-                        <td>{product.category || <span className="muted-cell">—</span>}</td>
-                        <td>{product.unit}</td>
-                        <td>{formatCurrency(product.costPriceCents)}</td>
-                        <td>{formatCurrency(product.salePriceCents)}</td>
-                        <td>{product.minimumStock} <span className="muted-cell">{product.unit}</span></td>
-                        <td>
+                        <td data-label="Stok kodu"><span className="sku-code">{product.sku}</span></td>
+                        <td data-label="Kategori">{product.category || <span className="muted-cell">—</span>}</td>
+                        <td data-label="Birim">{product.unit}</td>
+                        <td data-label="Alış fiyatı">{formatCurrency(product.costPriceCents)}</td>
+                        <td data-label="Satış fiyatı">{formatCurrency(product.salePriceCents)}</td>
+                        <td data-label="Min. stok"><span>{product.minimumStock} <span className="muted-cell">{product.unit}</span></span></td>
+                        <td data-label="İşlemler">
                           <div className="row-actions">
                             <button className="row-action" onClick={() => openProductEditor(product)} aria-label={`${product.name} ürününü düzenle`}>
                               Düzenle
@@ -975,6 +1250,7 @@ export default function ProductCatalog() {
         date={movementDate}
         note={movementNote}
         error={movementError}
+        isDeleting={isDeletingMovement}
         bulkLines={bulkLines}
         onProductChange={setMovementProductId}
         onTypeChange={setMovementType}
@@ -983,7 +1259,8 @@ export default function ProductCatalog() {
         onNoteChange={setMovementNote}
         onBulkLinesChange={setBulkLines}
         onSubmit={submitMovement}
-        onClose={() => setMovementMode(null)}
+        onDelete={() => void deleteEditingMovement()}
+        onClose={() => { if (!isDeletingMovement) setMovementMode(null); }}
       />}
       {adjustingStock && <StockAdjustmentModal
         product={adjustingStock.product}

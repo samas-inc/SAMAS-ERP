@@ -239,6 +239,12 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
   }
 
   const movementMatch = url.pathname.match(/^\/api\/stock-movements\/([0-9a-f-]{36})$/i);
+  if (movementMatch && method === "DELETE") {
+    const result = await env.DB.prepare("DELETE FROM stock_movements WHERE id = ?").bind(movementMatch[1]).run();
+    if (!result.meta.changes) return json({ error: "Stok hareketi bulunamadı." }, 404, origin);
+    return json({ deleted: true }, 200, origin);
+  }
+
   if (movementMatch && method === "PUT") {
     const m = await request.json().catch(() => null) as Record<string, unknown> | null;
     if (!m || typeof m.productId !== "string" || !/^[0-9a-f-]{36}$/i.test(m.productId) || (m.type !== "in" && m.type !== "out") || typeof m.quantity !== "number" || !Number.isFinite(m.quantity) || m.quantity <= 0 || typeof m.occurredAt !== "string" || !Number.isFinite(Date.parse(m.occurredAt)) || typeof m.note !== "string" || m.note.length > 240) return json({ error: "Stok hareketi bilgileri geçersiz." }, 400, origin);

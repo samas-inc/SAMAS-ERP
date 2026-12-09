@@ -28,6 +28,7 @@ export async function getInventory(): Promise<InventoryData> { return request("i
 export async function addCategory(name: string): Promise<void> { await request("categories", { method: "POST", body: JSON.stringify({ name }) }); window.dispatchEvent(new Event(CHANGE_EVENT)); }
 export async function addMovements(movements: StockMovement[]): Promise<void> { await request("stock-movements", { method: "POST", body: JSON.stringify({ movements }) }); window.dispatchEvent(new Event(CHANGE_EVENT)); }
 export async function updateMovement(movement: StockMovement): Promise<void> { await request(`stock-movements/${encodeURIComponent(movement.id)}`, { method: "PUT", body: JSON.stringify(movement) }); window.dispatchEvent(new Event(CHANGE_EVENT)); }
+export async function deleteMovement(id: string): Promise<void> { await request(`stock-movements/${encodeURIComponent(id)}`, { method: "DELETE" }); window.dispatchEvent(new Event(CHANGE_EVENT)); }
 export function subscribeInventory(listener: () => void) { window.addEventListener(CHANGE_EVENT, listener); return () => window.removeEventListener(CHANGE_EVENT, listener); }
 
 const legacyKeys = ["samas-erp-categories", "samas-erp-stock-movements"];
