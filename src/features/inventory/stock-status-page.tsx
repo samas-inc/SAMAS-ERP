@@ -42,7 +42,13 @@ export function StockStatusPage({ products, movements, isLoading, onAdjust }: St
 
 function StockRow({ level, onAdjust }: { level: StockLevel; onAdjust: (level: StockLevel) => void }) {
   const statusText = getStockStatusLabel(level.status);
-  return <tr><td data-label="Ürün"><div className="movement-product-cell"><strong>{level.product.name}</strong></div></td><td data-label="Stok kodu"><span className="sku-code">{level.product.sku}</span></td><td data-label="Kategori">{level.product.category || <span className="muted-cell">—</span>}</td><td data-label="Mevcut stok"><span><strong className="stock-quantity">{level.quantity}</strong> <span className="muted-cell">{level.product.unit}</span></span></td><td data-label="Min. stok"><span>{level.product.minimumStock} <span className="muted-cell">{level.product.unit}</span></span></td><td data-label="Durum"><span className={`stock-status-badge ${level.status}`}>{statusText}</span></td><td data-label="İşlemler"><button className="row-action" onClick={() => onAdjust(level)}>Düzenle</button></td></tr>;
+  return <tr><td data-label="Ürün"><div className="movement-product-cell">
+    <span className="product-thumbnail stock-status-thumbnail" aria-hidden="true">
+      <span className="product-thumbnail-fallback"><Package size={15} /></span>
+      {level.product.imageUrl && <img src={level.product.imageUrl} alt="" loading="lazy" decoding="async" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+    </span>
+    <strong>{level.product.name}</strong>
+  </div></td><td data-label="Stok kodu"><span className="sku-code">{level.product.sku}</span></td><td data-label="Kategori">{level.product.category || <span className="muted-cell">—</span>}</td><td data-label="Mevcut stok"><span><strong className="stock-quantity">{level.quantity}</strong> <span className="muted-cell">{level.product.unit}</span></span></td><td data-label="Min. stok"><span>{level.product.minimumStock} <span className="muted-cell">{level.product.unit}</span></span></td><td data-label="Durum"><span className={`stock-status-badge ${level.status}`}>{statusText}</span></td><td data-label="İşlemler"><button className="row-action" onClick={() => onAdjust(level)}>Düzenle</button></td></tr>;
 }
 
 function StockProductCard({ level, onAdjust }: { level: StockLevel; onAdjust: (level: StockLevel) => void }) {
