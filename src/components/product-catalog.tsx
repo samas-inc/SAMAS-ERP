@@ -293,7 +293,9 @@ export default function ProductCatalog() {
     });
   }, [categoryFilter, products, search]);
   const filteredStockLevels = useMemo(
-    () => getStockLevels(filteredProducts, stockMovements),
+    () => getStockLevels(filteredProducts, stockMovements).sort(
+      (a, b) => b.quantity - a.quantity || a.product.name.localeCompare(b.product.name, "tr"),
+    ),
     [filteredProducts, stockMovements],
   );
   const totalStock = useMemo(
