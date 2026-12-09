@@ -37,6 +37,10 @@ import { useInventory } from "@/features/inventory/use-inventory-storage";
 import { useCurrentPage } from "@/features/inventory/use-current-page";
 import { BulkMovementLine, ProductDraft, StockMovement } from "@/features/inventory/types";
 
+function normalizeBarcodeScan(value: string) {
+  return value.trim().replace(/^\*|\*$/g, "").toUpperCase().replace(/^(IN|OUT)\*/, "$1-");
+}
+
 export default function ProductCatalog() {
   const [currentPage, setCurrentPage] = useCurrentPage();
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
@@ -89,7 +93,7 @@ export default function ProductCatalog() {
   }, []);
 
   const recordBarcodeScan = useCallback((rawCode: string) => {
-    const code = rawCode.trim().replace(/^\*|\*$/g, "").toUpperCase();
+    const code = normalizeBarcodeScan(rawCode);
     const type = code.startsWith("IN-") ? "in" : code.startsWith("OUT-") ? "out" : null;
     if (!type) return;
 
@@ -153,7 +157,7 @@ export default function ProductCatalog() {
       scanTimeout = null;
     }
     function finishScan() {
-      const scannedCode = code.trim().replace(/^\*|\*$/g, "").toUpperCase();
+      const scannedCode = normalizeBarcodeScan(code);
       clearScan();
       if (scannedCode.startsWith("IN-") || scannedCode.startsWith("OUT-")) recordBarcodeScan(scannedCode);
     }
@@ -173,7 +177,7 @@ export default function ProductCatalog() {
       lastCharacterAt = now;
 
       if (event.key === "Enter" || event.key === "Tab") {
-        const normalizedCode = code.trim().replace(/^\*|\*$/g, "").toUpperCase();
+        const normalizedCode = normalizeBarcodeScan(code);
         if (normalizedCode.startsWith("IN-") || normalizedCode.startsWith("OUT-")) {
           event.preventDefault();
         }
@@ -182,7 +186,7 @@ export default function ProductCatalog() {
       }
       if (event.key.length === 1 && /^[\x20-\x7E]$/.test(event.key) && code.length < 128) {
         code += event.key;
-        const normalizedCode = code.trim().replace(/^\*|\*$/g, "").toUpperCase();
+        const normalizedCode = normalizeBarcodeScan(code);
         if (normalizedCode.startsWith("IN-") || normalizedCode.startsWith("OUT-")) {
           if (scanTimeout !== null) window.clearTimeout(scanTimeout);
           scanTimeout = window.setTimeout(finishScan, 500);

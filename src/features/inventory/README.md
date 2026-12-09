@@ -9,7 +9,7 @@ Envanter ekranı bu klasördeki iş katmanlarını kullanır. `components/produc
 - `inventory-service.ts`: Cloudflare D1 envanter API'si, eski yerel kayıtların bir defalık aktarımı ve yenileme bildirimleri.
 - `use-inventory-storage.ts`: D1 kategori/hareket verisini arayüze sunar ve diğer istemcilerle eşitlemek için periyodik yeniler.
 - `barcode.tsx`: barkod değerlerini ve giriş etiketinin üst kısmında tek ürün görseli bulunan yazdırma etiketini üretir.
-- `components/product-catalog.tsx`: ekran geçişleriyle birlikte metin alanı seçili değilken IN/OUT etiketlerini dinler; Enter/Tab son ekiyle veya okutma bittikten 500 ms sonra her geçerli kodu bir birim stok hareketi olarak kaydeder.
+- `components/product-catalog.tsx`: ekran geçişleriyle birlikte metin alanı seçili değilken IN/OUT etiketlerini dinler; Enter/Tab son ekiyle veya okutma bittikten 500 ms sonra her geçerli kodu bir birim stok hareketi olarak kaydeder. Okuyucunun `IN*`/`OUT*` ayıracı `-` biçimine normalleştirilir.
 - `stock-movement-modal.tsx`: tekli ve toplu stok hareketi form arayüzü.
 - `stock-levels.ts`: hareketlerden mevcut stok miktarını ve kritik stok durumunu hesaplar.
 - `stock-status-page.tsx`, `stock-adjustment-modal.tsx`: stok listesini ve miktar düzeltme akışını sunar.
