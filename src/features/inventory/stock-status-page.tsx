@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import { Boxes, Search } from "lucide-react";
+import { Boxes, Search, Warehouse } from "lucide-react";
 import { Product } from "@/lib/products";
-import { StockLevel, getStockLevels, getStockStatusLabel } from "./stock-levels";
+import { StockLevel, formatStockTotals, getStockLevels, getStockStatusLabel } from "./stock-levels";
 import { StockMovement } from "./types";
 
 type StockStatusPageProps = {
@@ -14,6 +14,7 @@ type StockStatusPageProps = {
 export function StockStatusPage({ products, movements, isLoading, onAdjust }: StockStatusPageProps) {
   const [search, setSearch] = useState("");
   const stockLevels = useMemo(() => getStockLevels(products, movements), [products, movements]);
+  const totalStock = formatStockTotals(stockLevels);
   const query = search.trim().toLocaleLowerCase("tr-TR");
   const filteredLevels = stockLevels.filter(({ product }) => !query || `${product.name} ${product.sku} ${product.category}`.toLocaleLowerCase("tr-TR").includes(query));
   const lowCount = stockLevels.filter((level) => level.status === "low").length;
@@ -21,6 +22,7 @@ export function StockStatusPage({ products, movements, isLoading, onAdjust }: St
 
   return <>
     <section className="stock-summary-grid" aria-label="Stok özeti">
+      <article className="movement-stat-card stock-total-stat"><span className="movement-stat-icon green"><Warehouse size={15} /></span><span className="stock-total-copy"><span>Toplam stok</span><strong>{isLoading ? "—" : totalStock}</strong></span></article>
       <article className="movement-stat-card"><span className="movement-stat-icon violet"><Boxes size={15} /></span><span>Ürün çeşidi</span><strong>{isLoading ? "—" : products.length}</strong></article>
       <article className="movement-stat-card"><span className="movement-stat-icon coral"><Boxes size={15} /></span><span>Stokta yok</span><strong>{isLoading ? "—" : outCount}</strong></article>
       <article className="movement-stat-card"><span className="movement-stat-icon green"><Boxes size={15} /></span><span>Kritik stok</span><strong>{isLoading ? "—" : lowCount}</strong></article>

@@ -27,3 +27,12 @@ export function getStockLevels(products: Product[], movements: StockMovement[]):
     return { product, quantity, status };
   });
 }
+
+export function formatStockTotals(levels: StockLevel[]) {
+  const totalsByUnit = new Map<string, number>();
+  for (const { product, quantity } of levels) {
+    totalsByUnit.set(product.unit, (totalsByUnit.get(product.unit) ?? 0) + quantity);
+  }
+  const formatQuantity = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 3 });
+  return [...totalsByUnit].map(([unit, quantity]) => `${formatQuantity.format(quantity)} ${unit}`).join(" · ") || "0";
+}

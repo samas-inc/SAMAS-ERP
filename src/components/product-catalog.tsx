@@ -31,7 +31,7 @@ import { StockMovementModal } from "@/features/inventory/stock-movement-modal";
 import { StockAdjustmentModal } from "@/features/inventory/stock-adjustment-modal";
 import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
 import { StockStatusPage } from "@/features/inventory/stock-status-page";
-import { getStockLevels, getStockStatusLabel, StockLevel } from "@/features/inventory/stock-levels";
+import { formatStockTotals, getStockLevels, getStockStatusLabel, StockLevel } from "@/features/inventory/stock-levels";
 import { InstallAppButton } from "@/features/pwa/install-app-button";
 import { useInventory } from "@/features/inventory/use-inventory-storage";
 import { useCurrentPage } from "@/features/inventory/use-current-page";
@@ -232,6 +232,10 @@ export default function ProductCatalog() {
   const filteredStockLevels = useMemo(
     () => getStockLevels(filteredProducts, stockMovements),
     [filteredProducts, stockMovements],
+  );
+  const totalStock = useMemo(
+    () => formatStockTotals(getStockLevels(products, stockMovements)),
+    [products, stockMovements],
   );
   const viewingProductStock = viewingProduct
     ? getStockLevels([viewingProduct], stockMovements)[0]
@@ -570,6 +574,7 @@ export default function ProductCatalog() {
           {currentPage === "overview" && <>
             <section className="summary-grid overview-summary-grid" aria-label="Envanter özeti">
               <article className="summary-card"><span className="summary-icon"><Package size={18} /></span><span>Aktif ürün</span><strong>{isLoading ? "—" : products.length}</strong><small>Katalogdaki ürün kartları</small></article>
+              <article className="summary-card"><span className="summary-icon blue"><Boxes size={18} /></span><span>Toplam stok</span><strong className="summary-stock-total">{isLoading ? "—" : totalStock}</strong><small>Birim bazında mevcut miktar</small></article>
               <article className="summary-card"><span className="summary-icon blue"><Boxes size={18} /></span><span>Kategori</span><strong>{isLoading ? "—" : categoryCount}</strong><small>Tanımlı ürün grubu</small></article>
               <article className="summary-card"><span className="summary-icon green"><ArrowUpRight size={18} /></span><span>Satış fiyatı tanımlı</span><strong>{isLoading ? "—" : configuredPrices.length}</strong><small>Fiyatı girilmiş ürün</small></article>
               <article className="summary-card"><span className="summary-icon amber"><ChartNoAxesCombined size={18} /></span><span>Birim fiyat toplamı</span><strong>{isLoading ? "—" : formatCurrency(catalogValue)}</strong><small>Adetlerle çarpılmamış katalog tutarı</small></article>
