@@ -948,7 +948,7 @@ export default function ProductCatalog() {
                         <div><h3 title={product.name}>{product.name}</h3></div>
                         <span className={`stock-status-badge ${status}`}>{getStockStatusLabel(status)}</span>
                       </div>
-                      <div className="visual-product-meta"><span>{product.category || "Kategorisiz"}</span><span>{quantity} {product.unit} stokta</span></div>
+                      <div className="visual-product-meta"><strong className="visual-product-stock">{quantity} {product.unit} stokta</strong></div>
                     </div>
                   </div>
                   <div className="visual-product-actions">
