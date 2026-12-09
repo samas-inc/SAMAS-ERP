@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getInventory, ensureLegacyInventoryImported, subscribeInventory } from "./inventory-service";
+import { getInventory, ensureLegacyInventoryImported, InventoryAuthenticationError, subscribeInventory } from "./inventory-service";
 import { StockMovement } from "./types";
 
 export function useInventory() {
@@ -13,7 +13,7 @@ export function useInventory() {
   }, []);
   useEffect(() => {
     let active = true;
-    const load = () => { void refresh().catch((error: unknown) => { if (active) console.error("Inventory sync failed", error); }); };
+    const load = () => { void refresh().catch((error: unknown) => { if (active && !(error instanceof InventoryAuthenticationError)) console.error("Inventory sync failed", error); }); };
     load();
     const timer = window.setInterval(load, 10_000);
     window.addEventListener("focus", load);
