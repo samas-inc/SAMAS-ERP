@@ -21,9 +21,9 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCurrency, Product } from "@/lib/products";
-import { BarcodeLabel } from "@/features/inventory/barcode";
+import { BarcodeLabel, barcodeValue } from "@/features/inventory/barcode";
 import { addCategory as addCategoryRequest, addMovements, updateMovement } from "@/features/inventory/inventory-service";
 import { archiveProductRequest, getErrorMessage, priceToInput, requestProducts, saveProductRequest, toProductInput } from "@/features/inventory/product-service";
 import { prepareProductImage, uploadProductImage } from "@/features/inventory/product-images";
@@ -49,6 +49,9 @@ export default function ProductCatalog() {
   const [error, setError] = useState("");
   const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
+  const [scanFeedback, setScanFeedback] = useState<{ message: string; kind: "success" | "error" } | null>(null);
+  const scanFeedbackTimer = useRef<number | null>(null);
+  const scanQueue = useRef<Promise<void>>(Promise.resolve());
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [viewingProduct, setViewingProduct] = useState<Product | null>(null);
   const [skuPreview, setSkuPreview] = useState("");
@@ -79,6 +82,46 @@ export default function ProductCatalog() {
   const [productToArchive, setProductToArchive] = useState<Product | null>(null);
   const [isArchivingProduct, setIsArchivingProduct] = useState(false);
 
+  const showScanFeedback = useCallback((message: string, kind: "success" | "error") => {
+    setScanFeedback({ message, kind });
+    if (scanFeedbackTimer.current !== null) window.clearTimeout(scanFeedbackTimer.current);
+    scanFeedbackTimer.current = window.setTimeout(() => setScanFeedback(null), 5000);
+  }, []);
+
+  const recordBarcodeScan = useCallback((rawCode: string) => {
+    const code = rawCode.trim().replace(/^\*|\*$/g, "").toUpperCase();
+    const type = code.startsWith("IN-") ? "in" : code.startsWith("OUT-") ? "out" : null;
+    if (!type) return;
+
+    if (isLoading) {
+      showScanFeedback("Ürünler yükleniyor. Barkodu tekrar okutun.", "error");
+      return;
+    }
+
+    const prefix = type === "in" ? "IN" : "OUT";
+    const product = products.find((candidate) => barcodeValue(prefix, candidate.sku) === code);
+    if (!product) {
+      showScanFeedback(`Barkodla eşleşen ürün bulunamadı: ${code}`, "error");
+      return;
+    }
+
+    scanQueue.current = scanQueue.current.then(async () => {
+      try {
+        await addMovements([{
+          id: crypto.randomUUID(),
+          productId: product.id,
+          type,
+          quantity: 1,
+          occurredAt: new Date().toISOString(),
+          note: "Barkod okutma",
+        }]);
+        showScanFeedback(`${product.name}: 1 birim stok ${type === "in" ? "girişi" : "çıkışı"} kaydedildi.`, "success");
+      } catch (scanError) {
+        showScanFeedback(getErrorMessage(scanError), "error");
+      }
+    });
+  }, [isLoading, products, showScanFeedback]);
+
   useEffect(() => {
     try { ["samas-erp-current-page", "samas-erp-product-view", "samas-erp-product-view-desktop", "samas-erp-product-view-mobile"].forEach((key) => window.localStorage.removeItem(key)); } catch { /* Local storage is optional. */ }
     const mobileQuery = window.matchMedia("(max-width: 680px)");
@@ -95,6 +138,46 @@ export default function ProductCatalog() {
       })
       .finally(() => setIsLoading(false));
     return () => mobileQuery.removeEventListener("change", syncProductView);
+  }, []);
+
+  useEffect(() => {
+    if (isCreating || editingProduct || viewingProduct || movementMode || adjustingStock || productToArchive) return;
+
+    let code = "";
+    let lastCharacterAt = 0;
+    function handleScannerKey(event: KeyboardEvent) {
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select, [contenteditable='true']"))) {
+        code = "";
+        return;
+      }
+      if (event.ctrlKey || event.altKey || event.metaKey) {
+        code = "";
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastCharacterAt > 120) code = "";
+      lastCharacterAt = now;
+
+      if (event.key === "Enter" || event.key === "Tab") {
+        const scannedCode = code;
+        code = "";
+        if (scannedCode.startsWith("IN-") || scannedCode.startsWith("OUT-") || scannedCode.startsWith("*IN-") || scannedCode.startsWith("*OUT-")) {
+          event.preventDefault();
+          recordBarcodeScan(scannedCode);
+        }
+        return;
+      }
+      if (event.key.length === 1 && /^[\x20-\x7E]$/.test(event.key) && code.length < 128) code += event.key;
+    }
+
+    window.addEventListener("keydown", handleScannerKey);
+    return () => window.removeEventListener("keydown", handleScannerKey);
+  }, [adjustingStock, editingProduct, isCreating, movementMode, productToArchive, recordBarcodeScan, viewingProduct]);
+
+  useEffect(() => () => {
+    if (scanFeedbackTimer.current !== null) window.clearTimeout(scanFeedbackTimer.current);
   }, []);
 
   useEffect(() => {
@@ -452,6 +535,7 @@ export default function ProductCatalog() {
       </aside>
 
       <section className="main-panel">
+        {scanFeedback && <div className={`scanner-feedback ${scanFeedback.kind}`} role={scanFeedback.kind === "error" ? "alert" : "status"}>{scanFeedback.message}</div>}
         <div className="page-content" id={currentPage}>
           <div className="page-heading">
             <div>
@@ -528,6 +612,7 @@ export default function ProductCatalog() {
               <button className="movement-action-card outbound" onClick={() => openMovementForm("out")} disabled={!products.length}><span className="movement-action-icon"><ArrowUpRight size={19} /></span><strong>Çıkış</strong></button>
               <button className="movement-action-card bulk" onClick={() => openMovementForm("bulk")} disabled={!products.length}><span className="movement-action-icon"><Boxes size={19} /></span><strong>Toplu hareket</strong></button>
             </section>
+            <p className="barcode-scan-hint">Barkod okutucu hazır · IN etiketi 1 birim ekler, OUT etiketi 1 birim düşer. Okutma sırasında metin alanı seçili olmamalı.</p>
             <section className="catalog-panel movement-page-panel">
             <div className="catalog-heading"><div><h2>Hareket geçmişi <span className="table-count">{stockMovements.length}</span></h2></div></div>
             {stockMovements.length ? <div className="table-scroll"><table className="product-table movement-table"><thead><tr><th>TARİH</th><th>ÜRÜN</th><th>İŞLEM</th><th>MİKTAR</th><th>AÇIKLAMA</th><th><span className="sr-only">İşlemler</span></th></tr></thead><tbody>{[...stockMovements].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).map((movement) => { const product = products.find((item) => item.id === movement.productId); return <tr key={movement.id}><td>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(movement.occurredAt))}</td><td><div className="movement-product-cell"><strong>{product?.name ?? "Arşivlenmiş ürün"}</strong><span className="sku-code">{product?.sku ?? "—"}</span></div></td><td><span className={`movement-badge ${movement.type}`}>{movement.type === "in" ? "Giriş" : "Çıkış"}</span></td><td>{movement.quantity} {product?.unit ?? ""}</td><td className="movement-note-cell">{movement.note || <span className="muted-cell">—</span>}</td><td><button className="row-action" onClick={() => editMovement(movement)}>Düzenle</button></td></tr>; })}</tbody></table></div> : <div className="overview-empty"><strong>Henüz stok hareketi yok</strong><button className="text-button" onClick={() => openMovementForm("in")} disabled={!products.length}><Plus size={14} /> İlk hareketi ekle</button></div>}

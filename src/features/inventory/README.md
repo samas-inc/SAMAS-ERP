@@ -9,6 +9,7 @@ Envanter ekranı bu klasördeki iş katmanlarını kullanır. `components/produc
 - `inventory-service.ts`: Cloudflare D1 envanter API'si, eski yerel kayıtların bir defalık aktarımı ve yenileme bildirimleri.
 - `use-inventory-storage.ts`: D1 kategori/hareket verisini arayüze sunar ve diğer istemcilerle eşitlemek için periyodik yeniler.
 - `barcode.tsx`: barkod değerlerini ve giriş etiketinin üst kısmında tek ürün görseli bulunan yazdırma etiketini üretir.
+- `components/product-catalog.tsx`: ekran geçişleriyle birlikte metin alanı seçili değilken IN/OUT etiketlerini dinler; her geçerli okutmayı bir birim stok hareketi olarak kaydeder.
 - `stock-movement-modal.tsx`: tekli ve toplu stok hareketi form arayüzü.
 - `stock-levels.ts`: hareketlerden mevcut stok miktarını ve kritik stok durumunu hesaplar.
 - `stock-status-page.tsx`, `stock-adjustment-modal.tsx`: stok listesini ve miktar düzeltme akışını sunar.
@@ -19,5 +20,6 @@ Envanter ekranı bu klasördeki iş katmanlarını kullanır. `components/produc
 - Ürün istekleri bileşenlerden doğrudan `fetch` edilmez; `product-service.ts` üzerinden yapılır.
 - Kalıcı envanter verisi Cloudflare D1'de tutulur. Sayfa konumu URL parçasında saklanır; iş verisi yerel depolamaya yazılmaz.
 - Barkod biçimi veya etiket ölçüsü değişiklikleri `barcode.tsx` ve yazdırma stillerinde tutulur; ürün formu barkod kodlamasını üstlenmez.
+- Netum gibi klavye emülasyonlu okuyucuların IN/OUT kodları Enter veya Tab ile tamamlanmalıdır; IN bir birim ekler, OUT bir birim düşer.
 - Stok miktarı hareketlerden türetilir. Manuel stok düzeltmesi de fark kadar giriş/çıkış hareketi üretir; geçmiş kayıtların üstüne yazılmaz.
 - Ürün görseli şu an yalnızca tarayıcı oturum belleğinde geçici URL olarak tutulur; bu modül backend'e ya da GitHub'a dosya yüklemez.
