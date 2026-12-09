@@ -643,22 +643,22 @@ export default function ProductCatalog() {
 
         <nav className="side-nav" aria-label="Ana menü">
           <a className={`nav-link ${currentPage === "overview" ? "active" : ""}`} href="#overview" title="Genel bakış" onClick={() => { setCurrentPage("overview"); setIsSidebarExpanded(false); }} aria-current={currentPage === "overview" ? "page" : undefined}>
-            <LayoutDashboard size={18} /> <span>Genel bakış</span>
+            <LayoutDashboard size={18} /> <span>Genel</span>
           </a>
           <a className={`nav-link ${currentPage === "products" ? "active" : ""}`} href="#products" title="Ürün kartları" onClick={() => { setCurrentPage("products"); setIsSidebarExpanded(false); }} aria-current={currentPage === "products" ? "page" : undefined}>
-            <Package size={18} /> <span>Ürün kartları</span>
+            <Package size={18} /> <span>Ürün</span>
           </a>
           <a className={`nav-link ${currentPage === "stock" ? "active" : ""}`} href="#stock" title="Stok durumu" onClick={() => { setCurrentPage("stock"); setIsSidebarExpanded(false); }} aria-current={currentPage === "stock" ? "page" : undefined}>
-            <Boxes size={18} /> <span>Stok durumu</span>
+            <Boxes size={18} /> <span>Stok</span>
           </a>
           <a className={`nav-link ${currentPage === "movements" ? "active" : ""}`} href="#movements" title="Stok hareketleri" onClick={() => { setCurrentPage("movements"); setIsSidebarExpanded(false); }} aria-current={currentPage === "movements" ? "page" : undefined}>
-            <ArrowDownToLine size={18} /> <span>Stok hareketleri</span>
+            <ArrowDownToLine size={18} /> <span>Hareket</span>
           </a>
           <a className={`nav-link ${currentPage === "categories" ? "active" : ""}`} href="#categories" title="Kategoriler" onClick={() => { setCurrentPage("categories"); setIsSidebarExpanded(false); }} aria-current={currentPage === "categories" ? "page" : undefined}>
-            <Tags size={18} /> <span>Kategoriler</span>
+            <Tags size={18} /> <span>Kategori</span>
           </a>
           <a className={`nav-link ${currentPage === "reports" ? "active" : ""}`} href="#reports" title="Raporlar" onClick={() => { setCurrentPage("reports"); setIsSidebarExpanded(false); }} aria-current={currentPage === "reports" ? "page" : undefined}>
-            <ChartNoAxesCombined size={18} /> <span>Raporlar</span>
+            <ChartNoAxesCombined size={18} /> <span>Rapor</span>
           </a>
         </nav>
         <InstallAppButton />
