@@ -37,23 +37,22 @@ const loadOcrLibrary = async () => {
 const extractSerialNumbers = (value: string) => {
   // The printed M004/KY + 12-character format uniquely identifies this Loona SN;
   // other product barcodes do not match this shape.
-  const text = value.toUpperCase().replace(/[\u200B-\u200D]/g, "");
+  const text = value.toUpperCase().replace(/[\u200B-\u200D]/g, "").replace(/\r?\n/g, " ");
   const found: string[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const matches = line.match(/(?:^|[^A-Z0-9])M\s*[0O]\s*[0O]\s*4\s*[/\\|]\s*K\s*Y\s*((?:[A-Z0-9][ \t]*){12})(?![A-Z0-9])/g) || [];
-    for (const match of matches) {
-      const serial = match.replace(/^.*?(?=M\s*[0O]\s*[0O]\s*4)/, "").replace(/\s/g, "").replace(/[\\|]/g, "/").replace(/^M[O0]{2}4/, "M004");
-      if (/^M004\/KY[A-Z0-9]{12}$/.test(serial)) found.push(serial);
-    }
+  const pattern = /(?:^|[^A-Z0-9])(M\s*[0O]\s*[0O]\s*4\s*[/\\|]?\s*K\s*Y\s*((?:[A-Z0-9]\s*){12}))(?![A-Z0-9])/g;
+  for (const match of text.matchAll(pattern)) {
+    const serial = match[1].replace(/\s/g, "").replace(/[\\|]/g, "/").replace(/^M[O0]{2}4/, "M004").replace(/^M004\/?KY/, "M004/KY");
+    if (/^M004\/KY[A-Z0-9]{12}$/.test(serial)) found.push(serial);
   }
   return [...new Set(found)];
 };
 
-const recognizeSerialImage = async (worker: OcrWorker, input: File | HTMLCanvasElement) => {
+const recognizeSerialImage = async (worker: OcrWorker, input: File | HTMLCanvasElement, thorough = true) => {
   await worker.setParameters({ tessedit_pageseg_mode: "11" });
   const first = await worker.recognize(input);
   const firstMatches = extractSerialNumbers(first.data.text);
   if (firstMatches.length) return firstMatches;
+  if (!thorough) return [];
 
   // Match the Apps Script fallback: retry the complete photo after grayscale,
   // contrast enhancement and upscaling instead of scanning arbitrary fragments.
@@ -68,9 +67,13 @@ const recognizeSerialImage = async (worker: OcrWorker, input: File | HTMLCanvasE
     context.filter = "grayscale(1) contrast(1.35)";
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     context.filter = "none";
-    await worker.setParameters({ tessedit_pageseg_mode: "11" });
-    const retry = await worker.recognize(canvas);
-    return extractSerialNumbers(retry.data.text);
+    for (const pageMode of ["11", "6", "7"]) {
+      await worker.setParameters({ tessedit_pageseg_mode: pageMode });
+      const retry = await worker.recognize(canvas);
+      const matches = extractSerialNumbers(retry.data.text);
+      if (matches.length) return matches;
+    }
+    return [];
   } finally {
     bitmap.close();
   }
@@ -178,6 +181,7 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
     let cancelled = false;
     let timer: number | undefined;
     let worker: OcrWorker | null = null;
+    let failedFrames = 0;
     video.srcObject = cameraStream;
     void video.play().catch(() => setCameraError("Kamera \u00f6nizlemesi ba\u015flat\u0131lamad\u0131."));
 
@@ -196,15 +200,19 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
             const context = frame.getContext("2d");
             if (context) {
               context.drawImage(video, 0, 0, frame.width, frame.height);
-              const serials = await recognizeSerialImage(worker, frame);
+              // Keep live preview responsive with a quick pass, then periodically
+              // retry using the same contrast and page-mode fallbacks as photo OCR.
+              const serials = await recognizeSerialImage(worker, frame, failedFrames >= 2);
               if (cancelled) break;
               if (serials.length === 1) {
+                failedFrames = 0;
                 onChangeRef.current(serials[0]);
                 setScanStatus("Seri numaras\u0131 canl\u0131 kameradan okundu.");
                 setCameraOpen(false);
                 setCameraStream(null);
                 break;
               }
+              failedFrames += 1;
               setLiveScanStatus(serials.length > 1 ? "Birden fazla Loona seri numaras\u0131 g\u00f6r\u00fcld\u00fc." : "S/N etiketi aran\u0131yor. Etiket kadraj\u0131n herhangi bir yerinde olabilir.");
             }
           }
