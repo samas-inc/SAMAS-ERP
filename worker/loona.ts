@@ -111,6 +111,17 @@ const todayIstanbul = () => {
 };
 const dateValid = (value: string) => !value || (/^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T12:00:00Z`)) && new Date(`${value}T12:00:00Z`).toISOString().slice(0, 10) === value);
 const dateLabel = (value: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(text(value)) ? text(value).split("-").reverse().join(".") : text(value);
+const serviceDurationDays = (start: string, end: string) => {
+  const parse = (value: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!match) return null;
+    const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]), time = Date.UTC(year, month - 1, day);
+    const date = new Date(time);
+    return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? time : null;
+  };
+  const from = parse(start), to = parse(end);
+  return from === null || to === null || to < from ? "" : String(Math.max(1, (to - from) / 86400000));
+};
 
 function parseJson<T>(value: string, fallback: T): T {
   try { return JSON.parse(value) as T; } catch { return fallback; }
@@ -120,6 +131,7 @@ function serviceJson(input: unknown): Service {
   const source = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
   const result = serviceDefaults();
   for (const key of SERVICE_FIELDS) result[key] = text(source[key]).slice(0, 10000);
+  result.sure = serviceDurationDays(result.serviseGelis, result.tekrarGonderim) || result.sure;
   result.urun = "Loona Petbot";
   result.siparisDurumu = source.siparisDurumu === "İptal" ? "İptal" : "Aktif";
   if (!dateValid(result.formTarihi) || !dateValid(result.serviseGelis) || !dateValid(result.tekrarGonderim)) throw new Error("Tarih YYYY-AA-GG biçiminde olmalıdır.");
@@ -130,6 +142,7 @@ function serviceJson(input: unknown): Service {
     const operations = Array.isArray(f.islemler) ? f.islemler : [];
     const nested = f.servis && typeof f.servis === "object" && !Array.isArray(f.servis) ? f.servis as Record<string, unknown> : {};
     const faultService = Object.fromEntries(SERVICE_FIELDS.map((key) => [key, text(nested[key] ?? (key === "serviseGelis" ? f.serviseGelis : key === "tekrarGonderim" ? f.tekrarGonderim : "")).slice(0, 10000)])) as Record<(typeof SERVICE_FIELDS)[number], string>;
+    faultService.sure = serviceDurationDays(faultService.serviseGelis, faultService.tekrarGonderim) || faultService.sure;
     const fault: Fault = {
       id: text(f.id) || uuid(), bildirim: text(f.bildirim).slice(0, 10000), gecmis: Boolean(f.gecmis),
       serviseGelis: faultService.serviseGelis, tekrarGonderim: faultService.tekrarGonderim, servis: faultService, tur: text(f.tur), sebep: text(f.sebep), durum: text(f.durum),
@@ -148,6 +161,12 @@ function serviceJson(input: unknown): Service {
 function legacyService(row: DeviceRow): Service {
   const service = parseJson<Service>(row.service_json, serviceDefaults());
   const result: Service = { ...serviceDefaults(), ...service, urun: "Loona Petbot", arizalar: Array.isArray(service.arizalar) ? service.arizalar : [] };
+  result.sure = serviceDurationDays(result.serviseGelis, result.tekrarGonderim) || result.sure;
+  result.arizalar.forEach((fault) => {
+    const faultService = fault.servis || {};
+    faultService.sure = serviceDurationDays(faultService.serviseGelis || fault.serviseGelis, faultService.tekrarGonderim || fault.tekrarGonderim) || faultService.sure || "";
+    fault.servis = faultService;
+  });
   delete result.sonuc;
   delete result.teslimat;
   delete result.islemTarihi;
