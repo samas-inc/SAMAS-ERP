@@ -21,6 +21,10 @@ type Draft = { adSoyad: string; telefon: string; adres: string; seriNo: string; 
 type OcrWorker = { recognize(input: File | HTMLCanvasElement): Promise<{ data: { text: string } }>; setParameters(params: { tessedit_pageseg_mode: string }): Promise<void>; terminate(): Promise<void> };
 type OcrWindow = Window & { Tesseract?: { createWorker(language: string, oem: number, options?: { logger?: (event: { status?: string; progress?: number }) => void }): Promise<OcrWorker> } };
 let ocrLibrary: Promise<NonNullable<OcrWindow["Tesseract"]>> | null = null;
+let ocrWorkerPromise: Promise<OcrWorker> | null = null;
+let activeOcrProgress: ((event: { status?: string; progress?: number }) => void) | null = null;
+let ocrJobQueue: Promise<void> = Promise.resolve();
+let serialBarcodeDetector: { detect(source: ImageBitmap | HTMLCanvasElement): Promise<{ rawValue?: string }[]> } | null = null;
 const loadOcrLibrary = async () => {
   const win = window as OcrWindow;
   if (win.Tesseract) return win.Tesseract;
@@ -33,6 +37,21 @@ const loadOcrLibrary = async () => {
     document.head.appendChild(script);
   });
   return ocrLibrary.catch((error) => { ocrLibrary = null; throw error; });
+};
+const getSerialOcrWorker = async () => {
+  ocrWorkerPromise ??= loadOcrLibrary().then((library) => library.createWorker("eng", 1, {
+    logger: (event) => activeOcrProgress?.(event),
+  })).catch((error) => { ocrWorkerPromise = null; throw error; });
+  return ocrWorkerPromise;
+};
+const runSerialOcrJob = async <T,>(progress: (event: { status?: string; progress?: number }) => void, job: () => Promise<T>) => {
+  const queued = ocrJobQueue.then(async () => {
+    activeOcrProgress = progress;
+    try { return await job(); }
+    finally { activeOcrProgress = null; }
+  });
+  ocrJobQueue = queued.then(() => undefined, () => undefined);
+  return queued;
 };
 const extractSerialNumbers = (value: string) => {
   // The printed M004/KY + 12-character format uniquely identifies this Loona SN;
@@ -48,6 +67,18 @@ const extractSerialNumbers = (value: string) => {
 };
 
 const recognizeSerialImage = async (worker: OcrWorker, input: File | HTMLCanvasElement, thorough = true, pageMode = "11") => {
+  const barcodeWindow = window as Window & { BarcodeDetector?: new () => { detect(source: ImageBitmap | HTMLCanvasElement): Promise<{ rawValue?: string }[]> } };
+  if (barcodeWindow.BarcodeDetector) {
+    let bitmap: ImageBitmap | null = null;
+    try {
+      const source = input instanceof HTMLCanvasElement ? input : (bitmap = await createImageBitmap(input));
+      serialBarcodeDetector ??= new barcodeWindow.BarcodeDetector();
+      const values = await serialBarcodeDetector.detect(source);
+      const serials = [...new Set(values.map(({ rawValue }) => (rawValue || "").trim().toUpperCase()).filter((value) => /^M004\/KY[A-Z0-9]{12}$/.test(value)))];
+      if (serials.length) return serials;
+    } catch { /* Unsupported browser detector or barcode format; continue with text OCR. */ }
+    finally { bitmap?.close(); }
+  }
   await worker.setParameters({ tessedit_pageseg_mode: pageMode });
   const first = await worker.recognize(input);
   const firstMatches = extractSerialNumbers(first.data.text);
@@ -67,7 +98,7 @@ const recognizeSerialImage = async (worker: OcrWorker, input: File | HTMLCanvasE
     context.filter = "grayscale(1) contrast(1.35)";
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     context.filter = "none";
-    for (const pageMode of ["11", "6", "7"]) {
+    for (const pageMode of ["6", "7"]) {
       await worker.setParameters({ tessedit_pageseg_mode: pageMode });
       const retry = await worker.recognize(canvas);
       const matches = extractSerialNumbers(retry.data.text);
@@ -188,11 +219,9 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
 
     const scanLiveCamera = async () => {
       try {
-        const library = await loadOcrLibrary();
-        if (cancelled) return;
-        worker = await library.createWorker("eng", 1, { logger: (event) => {
+        worker = await runSerialOcrJob((event) => {
           if (!cancelled && event.status === "recognizing text") setLiveScanStatus(`Canl\u0131 kamera taran\u0131yor \u00b7 %${Math.round((event.progress || 0) * 100)}`);
-        } });
+        }, getSerialOcrWorker);
         while (!cancelled) {
           if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth && video.videoHeight) {
             frame.width = video.videoWidth;
@@ -200,10 +229,11 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
             const context = frame.getContext("2d");
             if (context) {
               context.drawImage(video, 0, 0, frame.width, frame.height);
-              // Rotate OCR page modes on live frames; every third pass also tries
-              // the contrast-enhanced fallback used for uploaded photos.
+              // Rotate OCR page modes on live frames but keep each frame to one pass.
               const pageMode = ["11", "6", "7"][failedFrames % 3];
-              const serials = await recognizeSerialImage(worker, frame, failedFrames % 3 === 2, pageMode);
+              const serials = await runSerialOcrJob((event) => {
+                if (!cancelled && event.status === "recognizing text") setLiveScanStatus(`Canl\u0131 kamera taran\u0131yor \u00b7 %${Math.round((event.progress || 0) * 100)}`);
+              }, () => recognizeSerialImage(worker as OcrWorker, frame, false, pageMode));
               if (cancelled) break;
               if (serials.length === 1) {
                 failedFrames = 0;
@@ -220,8 +250,6 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
         }
       } catch (cause) {
         if (!cancelled) setLiveScanStatus(cause instanceof Error ? cause.message : "Canl\u0131 tarama ba\u015flat\u0131lamad\u0131.");
-      } finally {
-        if (worker) await worker.terminate();
       }
     };
     void scanLiveCamera();
@@ -234,13 +262,18 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
   }, [cameraStream]);
   const readPhoto = async (file?: File) => {
     if (!file) return;
-    setScanStatus("Fotoğraf okunuyor…");
+    setScanStatus("Foto\u011fraf okunuyor\u2026");
     try {
-      const library = await loadOcrLibrary();
-      const worker = await library.createWorker("eng", 1, { logger: (event) => { if (event.status) setScanStatus(event.status === "recognizing text" ? `Metin okunuyor · %${Math.round((event.progress || 0) * 100)}` : "OCR hazırlanıyor…"); } });
-      try { const serials = await recognizeSerialImage(worker, file); if (serials.length !== 1) throw new Error(serials.length ? "Fotoğrafta birden fazla seri numarası bulundu." : "Seri numarası net okunamadı. Numarayı yakınlaştırıp yeniden deneyin."); setDetectedSerial(serials[0]); setLiveScanStatus("Foto\u011frafta seri numaras\u0131 bulundu. Onay i\u015faretine bas\u0131n."); setCameraOpen(true); }
-      finally { await worker.terminate(); }
-    } catch (cause) { setScanStatus(cause instanceof Error ? cause.message : "Seri numarası okunamadı."); }
+      const serials = await runSerialOcrJob((event) => {
+        if (event.status) setScanStatus(event.status === "recognizing text" ? `Metin okunuyor \u00b7 %${Math.round((event.progress || 0) * 100)}` : "OCR haz\u0131rlan\u0131yor\u2026");
+      }, async () => recognizeSerialImage(await getSerialOcrWorker(), file));
+      if (serials.length !== 1) throw new Error(serials.length ? "Foto\u011frafta birden fazla seri numaras\u0131 bulundu." : "Seri numaras\u0131 net okunamad\u0131. Numaray\u0131 yak\u0131nla\u015ft\u0131r\u0131p yeniden deneyin.");
+      setDetectedSerial(serials[0]);
+      setLiveScanStatus("Foto\u011frafta seri numaras\u0131 bulundu. Onay i\u015faretine bas\u0131n.");
+      setCameraOpen(true);
+    } catch (cause) {
+      setScanStatus(cause instanceof Error ? cause.message : "Seri numaras\u0131 okunamad\u0131.");
+    }
     if (fileElement) fileElement.value = "";
   };
   const openCamera = async () => {
