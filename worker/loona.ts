@@ -386,59 +386,58 @@ function faultOutput(record: Device) {
   return faults.map((fault) => ({ ...fault, customer: record.adSoyad, serial: record.seriNo }));
 }
 function exportPlatformName(record: Device) {
-  if (record.platform !== "Kurumsal") return record.platform || "Belirtilmemi\u015f";
-  const company = text(record.firmaAdi);
-  const key = companyKey(company).replace(/[^a-z0-9]/g, "");
-  if (key === "dr") return "D&R";
-  if (key === "rxdynamic") return "RXDynamic";
-  return company || "Kurumsal";
+  return record.platform === "Kurumsal" ? "Kurumsal" : record.platform || "Belirtilmemiş";
+}
+function exportCustomerName(record: Device) {
+  const name = text(record.adSoyad), company = companyKey(record.firmaAdi).replace(/[^a-z0-9]/g, "");
+  const suffix = company === "dr" ? "D&R" : company === "rxdynamic" ? "RXDynamic" : "";
+  return suffix ? `${name ? `${name} ` : ""}( ${suffix} )` : name;
 }
 function serviceExportData(list: Device[], includeAllRecords = false) {
-  const customers: unknown[][] = [["Ad Soyad", "Telefon Nu", "Adres", "Seri Nu (S/N)", "Platform", "E-posta Adresi", "Sipariş Nu", "Sipariş Tarihi", "Satış Gönderim Tarihi", "Servis Durumu", "Form Tarihi", "Servise Geliş", "Müşteriye Yeniden Gönderim", "Arıza İşlem Süresi", "Ürün", "Onarım Durumu", "Cihaz Durumu", "Garanti Türü", "Talep Edilen Ücret (TL)", "Teknik Servis Yetkilisi", "Arıza Sayısı", "İşlem Sayısı"]];
-  const faults: unknown[][] = [["Ad Soyad", "Seri Nu (S/N)", "Ürün", "Bildirilen Arıza", "Servise Geliş Tarihi", "Yeniden Gönderim Tarihi", "Arıza Türü", "Arıza Sebebi", "Arıza Durumu", "İşlem Sayısı"]];
-  const operations: unknown[][] = [["Ad Soyad", "Seri Nu (S/N)", "Ürün", "Bildirilen Arıza", "Yapılan İşlem", "Değiştirilen Parça", "Test ve Sonuç"]];
+  if (!includeAllRecords) return technicalServiceSingleSheetData(list);
+  const headers = ["Ad Soyad", "Telefon", "Adres", "Seri Nu (S/N)", "Platform", "E-posta", "Sipariş Nu", "Sipariş Tarihi", "Satış Gönderim Tarihi", "Servis Durumu", "Form Tarihi", "Servise Geliş", "Müşteriye Yeniden Gönderim", "Arıza İşlem Süresi (Gün)", "Ürün", "Onarım Durumu", "Cihaz Durumu", "Garanti Türü", "Talep Edilen Ücret (TL)", "Teknik Servis Yetkilisi", "Arızalar ve Yapılan İşlemler"];
+  const rows: unknown[][] = [headers];
+  const highlightedRows: number[] = [];
   const outputs = list.flatMap((record) => {
-    const results: Device[] = (record.basvurular || []).map((visit) => ({ ...record, ...visit.data.customer, firmaAdi: "", platform: exportPlatformName(record), gonderimTarihi: "", bildirilenArizalar: "", yapilanIslemler: "", servis: visit.data.servis, basvurular: [] }));
-    if (includeAllRecords || oldServiceRecord(record)) {
-      const old = { ...record, basvurular: [] };
-      if (!includeAllRecords && record.platform === "Kurumsal") Object.assign(old, { firmaAdi: "", siparisNo: "", siparisTarihi: "", gonderimTarihi: "", platform: exportPlatformName(record) });
-      results.unshift(old);
-    }
+    const results: Device[] = (record.basvurular || []).map((visit) => ({ ...record, ...visit.data.customer, firmaAdi: record.firmaAdi, platform: record.platform, gonderimTarihi: "", bildirilenArizalar: "", yapilanIslemler: "", servis: visit.data.servis, basvurular: [] }));
+    if (includeAllRecords || oldServiceRecord(record)) results.unshift({ ...record, basvurular: [] });
     return results;
   });
-  outputs.forEach((r) => {
-    const s = r.servis || serviceDefaults(), a = s.arizalar || [], ops = a.flatMap((f) => f.islemler || []);
-    customers.push([r.adSoyad, r.telefon, r.adres, r.seriNo, exportPlatformName(r), r.email, r.siparisNo, dateLabel(r.siparisTarihi), dateLabel(r.gonderimTarihi), status(r), dateLabel(s.formTarihi), dateLabel(s.serviseGelis), dateLabel(s.tekrarGonderim), s.sure, "Loona Petbot", s.onarim, s.cihaz, s.garanti, s.ucret, s.yetkili, a.length, ops.length]);
-    a.forEach((f) => faults.push([r.adSoyad, r.seriNo, "Loona Petbot", f.bildirim, dateLabel(f.serviseGelis), dateLabel(f.tekrarGonderim), f.tur, f.sebep, f.durum, f.islemler?.length || 0]));
-    if (ops.length) {
-      const numbered = (items: unknown[], key: string) => items.map((item, i) => `${i + 1}. ${text((item as Record<string, unknown>)[key]) || "—"}`).join("\n");
-      const opFaults = a.flatMap((f) => (f.islemler || []).map(() => ({ bildirim: f.bildirim })));
-      operations.push([r.adSoyad, r.seriNo, "Loona Petbot", numbered(opFaults, "bildirim"), numbered(ops, "islem"), numbered(ops, "parca"), numbered(ops, "test")]);
-    }
+  outputs.forEach((record) => {
+    const service = record.servis || serviceDefaults(), faults = service.arizalar || [];
+    const details = faults.map((fault, index) => {
+      const operations = (fault.islemler || []).map((operation) => [operation.islem && `İşlem: ${operation.islem}`, operation.parca && `Parça: ${operation.parca}`, operation.test && `Test/Sonuç: ${operation.test}`].filter(Boolean).join(" · ")).filter(Boolean);
+      return [`${index + 1}. ${fault.bildirim || "Arıza bilgisi yok"}`, fault.tur && `Tür: ${fault.tur}`, fault.sebep && `Sebep: ${fault.sebep}`, fault.durum && `Durum: ${fault.durum}`, fault.serviseGelis && `Servise geliş: ${dateLabel(fault.serviseGelis)}`, fault.tekrarGonderim && `Yeniden gönderim: ${dateLabel(fault.tekrarGonderim)}`, ...operations].filter(Boolean).join("\n");
+    });
+    if (!faults.length && (record.bildirilenArizalar || record.yapilanIslemler)) details.push([record.bildirilenArizalar && `Arıza: ${record.bildirilenArizalar}`, record.yapilanIslemler && `Yapılan işlem: ${record.yapilanIslemler}`].filter(Boolean).join("\n"));
+    if (serviceRecord(record)) highlightedRows.push(rows.length + 1);
+    rows.push([exportCustomerName(record), record.telefon, record.adres, record.seriNo, exportPlatformName(record), record.email, record.siparisNo, dateLabel(record.siparisTarihi), dateLabel(record.gonderimTarihi), status(record), dateLabel(service.formTarihi), dateLabel(service.serviseGelis), dateLabel(service.tekrarGonderim), service.sure, "Loona Petbot", service.onarim, service.cihaz, service.garanti, service.ucret, service.yetkili, details.join("\n\n")]);
   });
-  return { count: outputs.length, sheets: [{ name: includeAllRecords ? "T\u00fcm Kay\u0131tlar" : "Servis Kay\u0131tlar\u0131", rows: customers }, { name: "Ar\u0131zalar", rows: faults }, { name: "Yap\u0131lan \u0130\u015flemler", rows: operations }] };
+  return { count: outputs.length, sheets: [{ name: includeAllRecords ? "Tüm Kayıtlar" : "Servis Kayıtları", rows, highlightedRows }] };
 }
-
 function technicalServiceSingleSheetData(list: Device[]) {
-  const rows: unknown[][] = [["Kaynak", "Ad Soyad", "Telefon", "E-posta", "Adres", "Seri Nu (S/N)", "Platform", "Sipari\u015f Nu", "Sipari\u015f Tarihi", "Sat\u0131\u015f G\u00f6nderim Tarihi", "Servis Durumu", "Form Tarihi", "Servise Geli\u015f", "M\u00fc\u015fteriye Yeniden G\u00f6nderim", "Ar\u0131za \u0130\u015flem S\u00fcresi", "Onar\u0131m Durumu", "Cihaz Durumu", "Garanti T\u00fcr\u00fc", "Talep Edilen \u00dccret (TL)", "Teknik Servis Yetkilisi", "Ar\u0131zalar ve Yap\u0131lan \u0130\u015flemler"]];
+  const rows: unknown[][] = [["Kaynak", "Ad Soyad", "Telefon", "E-posta", "Adres", "Seri Nu (S/N)", "Platform", "Sipariş Nu", "Sipariş Tarihi", "Satış Gönderim Tarihi", "Servis Durumu", "Form Tarihi", "Servise Geliş", "Müşteriye Yeniden Gönderim", "Arıza İşlem Süresi (Gün)", "Onarım Durumu", "Cihaz Durumu", "Garanti Türü", "Talep Edilen Ücret (TL)", "Teknik Servis Yetkilisi", "Arıza Nu", "Arıza Bildirimi", "Arıza Türü", "Olası Sebep", "Arıza Durumu", "Arıza Servise Geliş", "Arıza Yeniden Gönderim", "Yapılan İşlem", "Değiştirilen Parça", "Test ve Sonuç", "Eski Kayıt Arızası", "Eski Kayıt İşlemi"]];
+  const highlightedRows: number[] = [];
   for (const record of list) {
     const entries: { customer: Device; service: Service }[] = [];
     if (oldServiceRecord(record)) entries.push({ customer: record, service: record.servis || serviceDefaults() });
     for (const visit of record.basvurular || []) entries.push({ customer: { ...record, ...visit.data.customer, firmaAdi: record.firmaAdi, platform: record.platform }, service: visit.data.servis || serviceDefaults() });
     for (const entry of entries) {
-      const service = entry.service || serviceDefaults();
-      const faults = service.arizalar || [];
-      const faultDetails = faults.map((fault, index) => {
-        const operations = (fault.islemler || []).map((operation) => [operation.islem, operation.parca ? `Par\u00e7a: ${operation.parca}` : "", operation.test ? `Test: ${operation.test}` : ""].filter(Boolean).join(" \u00b7 ")).filter(Boolean).join("\n  ");
-        return [`${index + 1}. ${fault.bildirim} \u2014 ${fault.durum}`, fault.tur && `T\u00fcr: ${fault.tur}`, fault.sebep && `Sebep: ${fault.sebep}`, fault.serviseGelis && `Servise geli\u015f: ${dateLabel(fault.serviseGelis)}`, fault.tekrarGonderim && `Yeniden g\u00f6nderim: ${dateLabel(fault.tekrarGonderim)}`, operations && `\u0130\u015flemler:\n  ${operations}`].filter(Boolean).join("\n");
-      }).join("\n\n") || [record.bildirilenArizalar, record.yapilanIslemler].filter(Boolean).join("\n");
-      const customer = entry.customer;
-      rows.push([isUnspecifiedPlatform(record.platform) ? "Harici" : "Bizden", customer.adSoyad, customer.telefon, customer.email, customer.adres, record.seriNo, exportPlatformName(record), customer.siparisNo || record.siparisNo, dateLabel(record.siparisTarihi), dateLabel(record.gonderimTarihi), status({ ...record, servis: service }), dateLabel(service.formTarihi), dateLabel(service.serviseGelis), dateLabel(service.tekrarGonderim), service.sure, service.onarim, service.cihaz, service.garanti, service.ucret, service.yetkili, faultDetails]);
+      const service = entry.service, customer = entry.customer, faults = service.arizalar || [];
+      const source = isUnspecifiedPlatform(record.platform) ? "Harici" : "Bizden";
+      const base = [source, exportCustomerName(customer), customer.telefon, customer.email, customer.adres, record.seriNo, exportPlatformName(record), customer.siparisNo || record.siparisNo, dateLabel(customer.siparisTarihi || record.siparisTarihi), dateLabel(record.gonderimTarihi), status({ ...record, servis: service }), dateLabel(service.formTarihi), dateLabel(service.serviseGelis), dateLabel(service.tekrarGonderim), service.sure, service.onarim, service.cihaz, service.garanti, service.ucret, service.yetkili];
+      const faultRows = faults.length ? faults : [null];
+      for (const [faultIndex, fault] of faultRows.entries()) {
+        const operations = fault?.islemler?.length ? fault.islemler : [null];
+        for (const operation of operations) {
+          highlightedRows.push(rows.length + 1);
+          rows.push([...base, fault ? faultIndex + 1 : "", fault?.bildirim || "", fault?.tur || "", fault?.sebep || "", fault?.durum || "", dateLabel(fault?.serviseGelis), dateLabel(fault?.tekrarGonderim), operation?.islem || "", operation?.parca || "", operation?.test || "", fault ? "" : record.bildirilenArizalar || "", fault ? "" : record.yapilanIslemler || ""]);
+        }
+      }
     }
   }
-  return { count: rows.length - 1, sheets: [{ name: "Teknik Servis", rows }] };
+  return { count: rows.length - 1, sheets: [{ name: "Teknik Servis", rows, highlightedRows }] };
 }
-
 async function handleRpc(env: Env, method: string, args: unknown[]) {
   const list = () => records(env);
   switch (method) {
@@ -557,14 +556,13 @@ async function handleRpc(env: Env, method: string, args: unknown[]) {
     case "servisPdfOlustur": {
       const ref = (args[0] || {}) as Record<string, unknown>, r = (await list()).find((device) => ref.kayitId ? device.kayitId === ref.kayitId : device.satir === Number(ref.satir) && device.surum === ref.surum);
       if (!r) throw new Error("Kayıt bulunamadı; yeniden açın.");
-      let output: Device & { servisBelgesi?: boolean } = { ...r, basvurular: [] };
+      let output: Device & { servisBelgesi?: boolean } = { ...r };
       if (ref.basvuruId) {
         const v = (r.basvurular || []).find((visit) => visit.id === ref.basvuruId);
         if (!v) throw new Error("Başvuru bulunamadı.");
-        output = { ...r, ...v.data.customer, firmaAdi: "", platform: "", gonderimTarihi: "", bildirilenArizalar: "", yapilanIslemler: "", servis: v.data.servis, basvurular: [], servisBelgesi: true };
-      } else if (ref.sadeceKayit) output = { ...output, servis: { ...serviceDefaults(), siparisDurumu: r.servis.siparisDurumu }, bildirilenArizalar: "", yapilanIslemler: "" };
-      else if (r.platform === "Kurumsal" && oldServiceRecord(r)) output = { ...output, firmaAdi: "", platform: "", siparisNo: "", siparisTarihi: "", gonderimTarihi: "", servisBelgesi: true };
-      if (output.servisBelgesi) delete (output as Partial<Device>).firmaAdi;
+        output = { ...r, ...v.data.customer, firmaAdi: r.firmaAdi, platform: r.platform, siparisNo: v.data.customer.siparisNo || r.siparisNo, siparisTarihi: v.data.customer.siparisTarihi || r.siparisTarihi, servis: v.data.servis, basvurular: [], servisBelgesi: true };
+      } else if (ref.sadeceKayit) output = { ...output, servis: { ...serviceDefaults(), siparisDurumu: r.servis.siparisDurumu }, bildirilenArizalar: "", yapilanIslemler: "", basvurular: [] };
+      else if (r.platform === "Kurumsal" && oldServiceRecord(r)) output = { ...output, servisBelgesi: true };
       const today = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Istanbul", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date());
       return { record: output, today, filename: `${serviceRecord(output) ? "LOONA_Teknik_Servis_" : "LOONA_Kayit_Bilgisi_"}${String(r.seriNo || r.satir).replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf` };
     }
