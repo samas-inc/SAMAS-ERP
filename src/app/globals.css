@@ -544,7 +544,7 @@ h1, h2 { font-family: var(--font-heading); }
 .loona-platform-metrics > span small { color:#9298ab; font-size:11px; }
 .loona-platform-metrics > span strong { color:#eeedf7; font-size:15px; font-weight:700; font-variant-numeric:tabular-nums; }
 .loona-platform-metrics > span.is-not-tracked strong { color:#777d90; font-weight:500; }
-.loona-platform-table article > .loona-platform-all-time { color:#f1efff; font-size:16px; }
+.loona-platform-table article > .loona-platform-all-time { display:flex; align-self:stretch; align-items:center; box-sizing:border-box; padding-right:14px; border-right:1px solid rgb(159 163 183 / 24%); color:#f1efff; font-size:16px; }
 .loona-platform-table article > .loona-logo { width:90px; height:42px; max-width:90px; max-height:42px; box-sizing:border-box; justify-self:start; padding:0; object-fit:contain; }
 .loona-platform-table article > .loona-logo { filter:none; background:transparent; }
 .loona-modal-backdrop { position:fixed; inset:0; z-index:1100; display:grid; place-items:center; padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom)); background:rgb(4 5 10 / 80%); backdrop-filter:blur(8px); }
@@ -639,7 +639,7 @@ h1, h2 { font-family: var(--font-heading); }
   .loona-chart i { width:min(100%,18px); min-height:3px; }
   .loona-platform-table article,.loona-platform-table article.is-corporate { grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px 8px; min-height:0; padding:7px 0; }
   .loona-platform-table article > .loona-logo { grid-column:1; grid-row:1; width:90px; height:40px; max-width:90px; max-height:40px; }
-  .loona-platform-table article > .loona-platform-all-time { grid-column:2; grid-row:1; align-self:center; padding:0 5px; font-size:16px; }
+  .loona-platform-table article > .loona-platform-all-time { grid-column:2; grid-row:1; align-self:stretch; justify-content:flex-end; padding:0 9px 0 0; font-size:16px; }
   .loona-platform-metrics { display:grid; grid-column:1 / -1; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
   .loona-platform-table article.is-corporate .loona-platform-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .loona-platform-table article > .loona-platform-metrics > span { display:flex; min-width:0; min-height:27px; align-items:center; justify-content:space-between; gap:5px; padding:3px 6px; border-top:1px solid rgb(255 255 255 / 7%); border-radius:5px; background:rgb(255 255 255 / 2%); }
