@@ -589,6 +589,14 @@ h1, h2 { font-family: var(--font-heading); }
 @media (min-width: 681px) and (max-width: 1199px) { .loona-home-cards { grid-template-columns: repeat(3,minmax(0,1fr)); } }
 @media (min-width: 1200px) { .loona-home-cards { grid-template-columns: repeat(5,minmax(0,1fr)); } }
 @media (max-width: 680px) {
+  .loona-camera-backdrop { place-items:stretch; padding: max(6px,env(safe-area-inset-top)) 6px max(6px,env(safe-area-inset-bottom)); }
+  .loona-camera-dialog { width:100%; max-height:96dvh; min-height:min(78dvh,620px); align-self:center; border-radius:14px; }
+  .loona-camera-dialog > header { flex:none; }
+  .loona-camera-preview { flex:1; width:100%; box-sizing:border-box; grid-template-rows:minmax(0,1fr) auto; align-content:stretch; padding:8px; }
+  .loona-camera-scan-frame { height:100%; min-height:0; }
+  .loona-camera-preview video { width:100%; height:100%; max-height:none; aspect-ratio:auto; object-fit:cover; }
+  .loona-camera-dialog > footer { flex:none; justify-content:stretch; padding:10px; }
+  .loona-camera-dialog > footer .loona-button { flex:1; min-height:46px; }
   .loona-home-header { padding-bottom:10px; }
   .loona-home-header img { height:46px; }
   .loona-home-header span { font-size:10px; }

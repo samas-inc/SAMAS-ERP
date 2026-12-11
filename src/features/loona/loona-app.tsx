@@ -18,7 +18,7 @@ type RecordResult = { total: number; cardTotal: number; platformCounts: { label:
 type Activity = { id: string; activity_type: string; customer_name: string; serial_number: string; platform_label: string; changed_fields: string; occurred_at: string };
 type Report = { today: string; selectedYear: number | null; availableYears: number[]; updated: string; totals: { day: number; week: number; month: number; year: number }; platforms: { name: string; day: number; week: number; month: number; year: number; allTime: number }[]; trend: { key: string; count: number }[]; allTime: number; lifetimeTotal: number; records: { total: number; active: number }; service: { devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number }; externalService: { records: number; devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number } };
 type Draft = { adSoyad: string; telefon: string; adres: string; seriNo: string; platform: string; firmaAdi: string; email: string; siparisNo: string; siparisTarihi: string; gonderimTarihi: string; bildirilenArizalar: string; yapilanIslemler: string; servis: Service };
-type OcrWorker = { recognize(input: File | HTMLCanvasElement): Promise<{ data: { text: string } }>; terminate(): Promise<void> };
+type OcrWorker = { recognize(input: File | HTMLCanvasElement): Promise<{ data: { text: string } }>; setParameters(params: { tessedit_pageseg_mode: string }): Promise<void>; terminate(): Promise<void> };
 type OcrWindow = Window & { Tesseract?: { createWorker(language: string, oem: number, options?: { logger?: (event: { status?: string; progress?: number }) => void }): Promise<OcrWorker> } };
 let ocrLibrary: Promise<NonNullable<OcrWindow["Tesseract"]>> | null = null;
 const loadOcrLibrary = async () => {
@@ -32,58 +32,47 @@ const loadOcrLibrary = async () => {
     script.onerror = () => reject(new Error("OCR kütüphanesi yüklenemedi."));
     document.head.appendChild(script);
   });
-  return ocrLibrary;
+  return ocrLibrary.catch((error) => { ocrLibrary = null; throw error; });
 };
 const extractSerialNumbers = (value: string) => {
-  // Accept only the printed S/N field, never the barcode data elsewhere on the box.
-  const text = value.toUpperCase();
-  const matches: string[] = [];
-  const labels = /\bS\s*(?:[/\\|]\s*)?N\b\s*[:.]?\s*/g;
-  for (const label of text.matchAll(labels)) {
-    const start = (label.index ?? 0) + label[0].length;
-    const nearby = text.slice(start, start + 100);
-    const serial = nearby.match(/M\s*[O0]{0,3}\s*4\s*[/|\\-]?\s*K\s*Y((?:[A-Z0-9][\s-]*){8,16})/);
-    if (!serial) continue;
-    const compact = serial[0].replace(/\s+/g, "").replace(/[|\\-]/g, "/");
-    matches.push(compact.replace(/^M[O0]{0,3}4\/?KY/, "M004/KY"));
+  // The printed M004/KY + 12-character format uniquely identifies this Loona SN;
+  // other product barcodes do not match this shape.
+  const text = value.toUpperCase().replace(/[\u200B-\u200D]/g, "");
+  const found: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const matches = line.match(/(?:^|[^A-Z0-9])M\s*[0O]\s*[0O]\s*4\s*[/\\|]\s*K\s*Y\s*((?:[A-Z0-9][ \t]*){12})(?![A-Z0-9])/g) || [];
+    for (const match of matches) {
+      const serial = match.replace(/^.*?(?=M\s*[0O]\s*[0O]\s*4)/, "").replace(/\s/g, "").replace(/[\\|]/g, "/").replace(/^M[O0]{2}4/, "M004");
+      if (/^M004\/KY[A-Z0-9]{12}$/.test(serial)) found.push(serial);
+    }
   }
-  return [...new Set(matches)];
+  return [...new Set(found)];
 };
 
 const recognizeSerialImage = async (worker: OcrWorker, input: File | HTMLCanvasElement) => {
-  let bitmap: ImageBitmap | null = null;
+  await worker.setParameters({ tessedit_pageseg_mode: "11" });
+  const first = await worker.recognize(input);
+  const firstMatches = extractSerialNumbers(first.data.text);
+  if (firstMatches.length) return firstMatches;
+
+  // Match the Apps Script fallback: retry the complete photo after grayscale,
+  // contrast enhancement and upscaling instead of scanning arbitrary fragments.
+  const bitmap = await createImageBitmap(input);
   try {
-    if (input instanceof HTMLCanvasElement) bitmap = await createImageBitmap(input);
-    else bitmap = await createImageBitmap(input);
-    const { width, height } = bitmap;
-    const regions = [
-      { x: 0, y: 0, w: 1, h: 1 },
-      { x: 0, y: 0, w: 0.66, h: 0.66 },
-      { x: 0.34, y: 0, w: 0.66, h: 0.66 },
-      { x: 0, y: 0.34, w: 0.66, h: 0.66 },
-      { x: 0.34, y: 0.34, w: 0.66, h: 0.66 },
-    ];
-    const found = new Map<string, number>();
-    for (const region of regions) {
-      const sx = Math.round(width * region.x), sy = Math.round(height * region.y);
-      const sw = Math.max(1, Math.round(width * region.w)), sh = Math.max(1, Math.round(height * region.h));
-      const scale = Math.min(2.4, 3200 / Math.max(sw, sh));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(sw * scale));
-      canvas.height = Math.max(1, Math.round(sh * scale));
-      const context = canvas.getContext("2d", { willReadFrequently: true });
-      if (!context) continue;
-      context.filter = "grayscale(1) contrast(1.65) brightness(1.08)";
-      context.drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-      context.filter = "none";
-      const result = await worker.recognize(canvas);
-      extractSerialNumbers(result.data.text).forEach((serial) => found.set(serial, (found.get(serial) || 0) + 1));
-    }
-    if (!found.size) return [];
-    const ranked = [...found].sort((a, b) => b[1] - a[1]);
-    return ranked.length > 1 && ranked[0][1] === ranked[1][1] ? ranked.filter((item) => item[1] === ranked[0][1]).map(([serial]) => serial) : [ranked[0][0]];
+    const scale = Math.min(2.5, 2600 / bitmap.width, 2600 / bitmap.height);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return [];
+    context.filter = "grayscale(1) contrast(1.35)";
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    context.filter = "none";
+    await worker.setParameters({ tessedit_pageseg_mode: "11" });
+    const retry = await worker.recognize(canvas);
+    return extractSerialNumbers(retry.data.text);
   } finally {
-    bitmap?.close();
+    bitmap.close();
   }
 };
 
@@ -180,12 +169,57 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
   const [liveScanStatus, setLiveScanStatus] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const onChangeRef = useRef(onChange);
+  useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
   useEffect(() => {
     const video = videoRef.current;
-    if (!cameraStream || !video) return;
+    const frame = canvasRef.current;
+    if (!cameraStream || !video || !frame) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    let worker: OcrWorker | null = null;
     video.srcObject = cameraStream;
     void video.play().catch(() => setCameraError("Kamera \u00f6nizlemesi ba\u015flat\u0131lamad\u0131."));
+
+    const scanLiveCamera = async () => {
+      try {
+        const library = await loadOcrLibrary();
+        if (cancelled) return;
+        worker = await library.createWorker("eng", 1, { logger: (event) => {
+          if (!cancelled && event.status === "recognizing text") setLiveScanStatus(`Canl\u0131 kamera taran\u0131yor \u00b7 %${Math.round((event.progress || 0) * 100)}`);
+        } });
+        await worker.setParameters({ tessedit_pageseg_mode: "11" });
+        while (!cancelled) {
+          if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth && video.videoHeight) {
+            frame.width = video.videoWidth;
+            frame.height = video.videoHeight;
+            const context = frame.getContext("2d");
+            if (context) {
+              context.drawImage(video, 0, 0, frame.width, frame.height);
+              const serials = await recognizeSerialImage(worker, frame);
+              if (cancelled) break;
+              if (serials.length === 1) {
+                onChangeRef.current(serials[0]);
+                setScanStatus("Seri numaras\u0131 canl\u0131 kameradan okundu.");
+                setCameraOpen(false);
+                setCameraStream(null);
+                break;
+              }
+              setLiveScanStatus(serials.length > 1 ? "Birden fazla Loona seri numaras\u0131 g\u00f6r\u00fcld\u00fc." : "S/N etiketi aran\u0131yor. Etiket kadraj\u0131n herhangi bir yerinde olabilir.");
+            }
+          }
+          await new Promise<void>((resolve) => { timer = window.setTimeout(resolve, 350); });
+        }
+      } catch (cause) {
+        if (!cancelled) setLiveScanStatus(cause instanceof Error ? cause.message : "Canl\u0131 tarama ba\u015flat\u0131lamad\u0131.");
+      } finally {
+        if (worker) await worker.terminate();
+      }
+    };
+    void scanLiveCamera();
     return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
       cameraStream.getTracks().forEach((track) => track.stop());
       video.srcObject = null;
     };
@@ -203,7 +237,7 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
   };
   const openCamera = async () => {
     setCameraError("");
-    setLiveScanStatus("S/N etiketini kadraja al\u0131n; foto\u011fraf\u0131 çekip okutun.");
+    setLiveScanStatus("Etiket kadraj\u0131n herhangi bir yerinde olabilir; otomatik tarama ba\u015fl\u0131yor.");
     if (!navigator.mediaDevices?.getUserMedia) { setCameraError("Canl\u0131 kamera bu taray\u0131c\u0131da kullan\u0131lam\u0131yor. Foto\u011fraf y\u00fckleyebilirsiniz."); setCameraOpen(true); return; }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
@@ -216,8 +250,8 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
     }
   };
   const captureFrame = () => {
-    const video = videoRef.current, canvas = canvasRef.current;
-    if (!video || !canvas || !video.videoWidth || !video.videoHeight) { setCameraError("Kamera g\u00f6r\u00fcnt\u00fcs\u00fc haz\u0131r de\u011fil; bir saniye sonra yeniden deneyin."); return; }
+    const video = videoRef.current, canvas = document.createElement("canvas");
+    if (!video || !video.videoWidth || !video.videoHeight) { setCameraError("Kamera g\u00f6r\u00fcnt\u00fcs\u00fc haz\u0131r de\u011fil; bir saniye sonra yeniden deneyin."); return; }
     canvas.width = video.videoWidth; canvas.height = video.videoHeight;
     const context = canvas.getContext("2d");
     if (!context) { setCameraError("Kamera g\u00f6r\u00fcnt\u00fcs\u00fc i\u015flenemedi."); return; }
@@ -231,7 +265,7 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
   const closeCamera = () => { setCameraOpen(false); setCameraStream(null); setLiveScanStatus(""); };
   return <>
     <label className="loona-field">{label}<span className="loona-serial-input"><input value={value} autoComplete="off" onChange={(event) => onChange(event.target.value)} /><button type="button" className="loona-icon-button" aria-label="Kamerayla foto&#287;raf &#231;ek" title="Kamerayla foto&#287;raf &#231;ekip seri numaras&#305;n&#305; okut" onClick={() => void openCamera()}><Camera size={18} /></button><input ref={setFileElement} className="loona-file-capture" type="file" accept="image/*" capture="environment" onChange={(event) => void readPhoto(event.target.files?.[0])} /></span>{scanStatus && <small className="loona-muted" role="status">{scanStatus}</small>}</label>
-    {cameraOpen && createPortal(<div className="loona-camera-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCamera(); }}><section className="loona-camera-dialog" role="dialog" aria-modal="true" aria-labelledby="loona-camera-title" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeCamera(); } }}><header><h2 id="loona-camera-title">Seri numaras&#305; foto&#287;raf&#305;</h2><button className="loona-icon-button" type="button" aria-label="Kameray&#305; kapat" autoFocus onClick={closeCamera}><X size={18} /></button></header>{cameraStream ? <div className="loona-camera-preview"><div className="loona-camera-scan-frame"><video ref={videoRef} autoPlay muted playsInline /></div><canvas ref={canvasRef} hidden /><p role="status">{liveScanStatus || "S/N etiketini net ve yak\u0131ndan kadraja al\u0131n."}</p></div> : <div className="loona-camera-unavailable"><Camera size={30} /><p>{cameraError || "Kamera ba\u015flat\u0131l\u0131yor\u2026"}</p></div>}<footer><button type="button" className="loona-button loona-button-secondary" onClick={() => { closeCamera(); fileElement?.click(); }}>Foto&#287;raf y&#252;kle</button>{cameraStream && <button type="button" className="loona-button loona-button-primary" onClick={captureFrame}><Camera size={17} /> Foto&#287;raf&#305; &#231;ek ve okut</button>}</footer></section></div>, document.body)}
+    {cameraOpen && createPortal(<div className="loona-camera-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCamera(); }}><section className="loona-camera-dialog" role="dialog" aria-modal="true" aria-labelledby="loona-camera-title" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeCamera(); } }}><header><h2 id="loona-camera-title">Seri numaras&#305; foto&#287;raf&#305;</h2><button className="loona-icon-button" type="button" aria-label="Kameray&#305; kapat" autoFocus onClick={closeCamera}><X size={18} /></button></header>{cameraStream ? <div className="loona-camera-preview"><div className="loona-camera-scan-frame"><video ref={videoRef} autoPlay muted playsInline /></div><canvas ref={canvasRef} hidden /><p role="status">{liveScanStatus || "S/N etiketi kadraj\u0131n herhangi bir yerinde olabilir; otomatik taran\u0131yor."}</p></div> : <div className="loona-camera-unavailable"><Camera size={30} /><p>{cameraError || "Kamera ba\u015flat\u0131l\u0131yor\u2026"}</p></div>}<footer><button type="button" className="loona-button loona-button-secondary" onClick={() => { closeCamera(); fileElement?.click(); }}>Foto&#287;raf y&#252;kle</button>{cameraStream && <button type="button" className="loona-button loona-button-primary" onClick={captureFrame}><Camera size={17} /> Foto&#287;raf&#305; &#231;ek ve okut</button>}</footer></section></div>, document.body)}
   </>;
 }
 
