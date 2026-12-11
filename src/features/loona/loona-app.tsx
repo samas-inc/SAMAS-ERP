@@ -15,12 +15,41 @@ type Device = { adSoyad: string; firmaAdi: string; telefon: string; adres: strin
 type CompanyGroup = { firmaGrubu: true; firmaKey: string; adSoyad: string; adet: number; servisAdet: number; iptalAdet: number };
 type ListedRecord = Device | CompanyGroup;
 type RecordResult = { total: number; cardTotal: number; platformCounts: { label: string; count: number }[]; rows: ListedRecord[]; nextOffset: number | null };
-type Activity = { id: string; activity_type: string; customer_name: string; serial_number: string; platform_label: string; occurred_at: string };
+type Activity = { id: string; activity_type: string; customer_name: string; serial_number: string; platform_label: string; changed_fields: string; occurred_at: string };
 type Report = { today: string; selectedYear: number | null; availableYears: number[]; updated: string; totals: { day: number; week: number; month: number; year: number }; platforms: { name: string; day: number; week: number; month: number; year: number; allTime: number }[]; trend: { key: string; count: number }[]; allTime: number; lifetimeTotal: number; records: { total: number; active: number }; service: { devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number }; externalService: { records: number; devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number } };
 type Draft = { adSoyad: string; telefon: string; adres: string; seriNo: string; platform: string; firmaAdi: string; email: string; siparisNo: string; siparisTarihi: string; gonderimTarihi: string; bildirilenArizalar: string; yapilanIslemler: string; servis: Service };
-type OcrWorker = { recognize(input: File): Promise<{ data: { text: string } }>; terminate(): Promise<void> };
+type OcrWorker = { recognize(input: File | HTMLCanvasElement): Promise<{ data: { text: string } }>; terminate(): Promise<void> };
 type OcrWindow = Window & { Tesseract?: { createWorker(language: string, oem: number, options?: { logger?: (event: { status?: string; progress?: number }) => void }): Promise<OcrWorker> } };
 let ocrLibrary: Promise<NonNullable<OcrWindow["Tesseract"]>> | null = null;
+const loadOcrLibrary = async () => {
+  const win = window as OcrWindow;
+  if (win.Tesseract) return win.Tesseract;
+  ocrLibrary ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+    script.async = true;
+    script.onload = () => win.Tesseract ? resolve(win.Tesseract) : reject(new Error("OCR kütüphanesi yüklenemedi."));
+    script.onerror = () => reject(new Error("OCR kütüphanesi yüklenemedi."));
+    document.head.appendChild(script);
+  });
+  return ocrLibrary;
+};
+const extractSerialNumbers = (value: string) => {
+  // Only accept an S/N-labelled value. Barcode digits elsewhere on the label
+  // must never be mistaken for the device serial number.
+  const text = value.toUpperCase();
+  const matches: string[] = [];
+  const labels = /\bS\s*(?:[/\\|]\s*)?N\s*[:.]?\s*/g;
+  for (const label of text.matchAll(labels)) {
+    const start = (label.index ?? 0) + label[0].length;
+    const nearby = text.slice(start, start + 100);
+    const serial = nearby.match(/M\s*[O0]?\s*0*4\s*[/|\\-]?\s*K\s*Y(?:[\s-]*[A-Z0-9]){8,16}/);
+    if (!serial) continue;
+    const compact = serial[0].replace(/\s+/g, "").replace(/[|\\-]/g, "/");
+    matches.push(compact.replace(/^M[O0]?0*4\/?KY/, "M004/KY"));
+  }
+  return [...new Set(matches)];
+};
 
 const platforms = ["Shopify", "ikas", "Trendyol", "Hepsiburada", "Kurumsal"];
 const monthNames = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
@@ -112,32 +141,84 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [cameraError, setCameraError] = useState("");
+  const [liveScanStatus, setLiveScanStatus] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
   useEffect(() => {
     const video = videoRef.current;
-    if (!cameraStream || !video) return;
+    const canvas = canvasRef.current;
+    if (!cameraStream || !video || !canvas) return;
+    let cancelled = false;
+    let timeoutId: number | undefined;
+    let worker: OcrWorker | null = null;
     video.srcObject = cameraStream;
     void video.play().catch(() => setCameraError("Kamera önizlemesi başlatılamadı."));
-    return () => { cameraStream.getTracks().forEach((track) => track.stop()); video.srcObject = null; };
+    const scanLiveView = async () => {
+      try {
+        const library = await loadOcrLibrary();
+        if (cancelled) return;
+        worker = await library.createWorker("eng", 1, { logger: (event) => {
+          if (!cancelled && event.status === "recognizing text") setLiveScanStatus(`Canlı taranıyor · %${Math.round((event.progress || 0) * 100)}`);
+        } });
+        if (cancelled) return;
+        setLiveScanStatus("Etiketin tamam? g?r?nt?de olsun; S/N sat?r? aran?yor.");
+        while (!cancelled) {
+          if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth && video.videoHeight) {
+            // Scan the full camera image so the S/N line can sit anywhere in frame.
+            canvas.width = Math.max(1, Math.round(video.videoWidth * 1.5));
+            canvas.height = Math.max(1, Math.round(video.videoHeight * 1.5));
+            const context = canvas.getContext("2d", { willReadFrequently: true });
+            if (context) {
+              context.filter = "grayscale(1) contrast(1.6) brightness(1.08)";
+              context.drawImage(video, 0, 0, canvas.width, canvas.height);
+              context.filter = "none";
+              const result = await worker.recognize(canvas);
+              if (cancelled) break;
+              const serials = extractSerialNumbers(result.data.text);
+              if (serials.length === 1) {
+                onChangeRef.current(serials[0]);
+                setScanStatus("Seri numarası canlı kameradan okundu.");
+                setCameraOpen(false);
+                setCameraStream(null);
+                break;
+              }
+              setLiveScanStatus(serials.length > 1 ? "Birden fazla S/N etiketi bulundu; yaln?zca hedef etiketi g?r?nt?de b?rak?n." : "S/N etiketi aran?yor?");
+            }
+          }
+          await new Promise<void>((resolve) => { timeoutId = window.setTimeout(resolve, 500); });
+        }
+      } catch (cause) {
+        if (!cancelled) setLiveScanStatus(cause instanceof Error ? cause.message : "Canlı tarama başlatılamadı.");
+      } finally {
+        if (worker) await worker.terminate();
+      }
+    };
+    void scanLiveView();
+    return () => {
+      cancelled = true;
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      cameraStream.getTracks().forEach((track) => track.stop());
+      video.srcObject = null;
+    };
   }, [cameraStream]);
   const readPhoto = async (file?: File) => {
     if (!file) return;
     setScanStatus("Fotoğraf okunuyor…");
     try {
-      const win = window as OcrWindow;
-      if (!win.Tesseract) {
-        ocrLibrary ??= new Promise((resolve, reject) => { const script = document.createElement("script"); script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"; script.async = true; script.onload = () => win.Tesseract ? resolve(win.Tesseract) : reject(new Error("OCR kütüphanesi yüklenemedi.")); script.onerror = () => reject(new Error("OCR kütüphanesi yüklenemedi.")); document.head.appendChild(script); });
-        await ocrLibrary;
-      }
-      const worker = await win.Tesseract!.createWorker("eng", 1, { logger: (event) => { if (event.status) setScanStatus(event.status === "recognizing text" ? `Metin okunuyor · %${Math.round((event.progress || 0) * 100)}` : "OCR hazırlanıyor…"); } });
-      try { const result = await worker.recognize(file); const matches = [...result.data.text.toUpperCase().replace(/[\s]/g, "").matchAll(/M0*04[\/|\\]KY[A-Z0-9]{12}/g)].map(([match]) => match.replace(/[|\\]/g, "/").replace(/^M0+4/, "M004")); const serial = [...new Set(matches)]; if (serial.length !== 1) throw new Error(serial.length ? "Fotoğrafta birden fazla seri numarası bulundu." : "Seri numarası net okunamadı. Fotoğrafı yakınlaştırıp yeniden deneyin."); onChange(serial[0]); setScanStatus("Seri numarası okundu."); }
+      const library = await loadOcrLibrary();
+      const worker = await library.createWorker("eng", 1, { logger: (event) => { if (event.status) setScanStatus(event.status === "recognizing text" ? `Metin okunuyor · %${Math.round((event.progress || 0) * 100)}` : "OCR hazırlanıyor…"); } });
+      try { const result = await worker.recognize(file); const serials = extractSerialNumbers(result.data.text); if (serials.length !== 1) throw new Error(serials.length ? "Fotoğrafta birden fazla seri numarası bulundu." : "Seri numarası net okunamadı. Numarayı yakınlaştırıp yeniden deneyin."); onChange(serials[0]); setScanStatus("Seri numarası okundu."); }
       finally { await worker.terminate(); }
     } catch (cause) { setScanStatus(cause instanceof Error ? cause.message : "Seri numarası okunamadı."); }
     if (fileElement) fileElement.value = "";
   };
   const openCamera = async () => {
     setCameraError("");
+    setLiveScanStatus("Kamera açılıyor…");
     if (!navigator.mediaDevices?.getUserMedia) { setCameraError("Canlı kamera bu tarayıcıda kullanılamıyor. Fotoğraf yükleyebilirsiniz."); setCameraOpen(true); return; }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } });
@@ -162,10 +243,10 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
       else setScanStatus("Kamera fotoğrafı alınamadı.");
     }, "image/jpeg", 0.94);
   };
-  const closeCamera = () => { setCameraOpen(false); setCameraStream(null); };
+  const closeCamera = () => { setCameraOpen(false); setCameraStream(null); setLiveScanStatus(""); };
   return <>
     <label className="loona-field">{label}<span className="loona-serial-input"><input value={value} autoComplete="off" onChange={(event) => onChange(event.target.value)} /><button type="button" className="loona-icon-button" aria-label="Canlı kamerayı aç" title="Canlı kamerayla seri numarasını tara" onClick={() => void openCamera()}><Camera size={18} /></button><input ref={setFileElement} className="loona-file-capture" type="file" accept="image/*" capture="environment" onChange={(event) => void readPhoto(event.target.files?.[0])} /></span>{scanStatus && <small className="loona-muted" role="status">{scanStatus}</small>}</label>
-    {cameraOpen && createPortal(<div className="loona-camera-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCamera(); }}><section className="loona-camera-dialog" role="dialog" aria-modal="true" aria-labelledby="loona-camera-title" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeCamera(); } }}><header><h2 id="loona-camera-title">Seri numarasını tara</h2><button className="loona-icon-button" type="button" aria-label="Kamerayı kapat" autoFocus onClick={closeCamera}><X size={18} /></button></header>{cameraStream ? <div className="loona-camera-preview"><video ref={videoRef} autoPlay muted playsInline /><canvas ref={canvasRef} hidden /><p>Seri numarasını çerçevenin ortasına getirip fotoğrafını çekin.</p></div> : <div className="loona-camera-unavailable"><Camera size={30} /><p>{cameraError || "Kamera başlatılıyor…"}</p></div>}<footer><button type="button" className="loona-button loona-button-secondary" onClick={() => { closeCamera(); fileElement?.click(); }}>Fotoğraf yükle</button>{cameraStream && <button type="button" className="loona-button loona-button-primary" onClick={captureFrame}><Camera size={17} /> Fotoğrafı çek ve oku</button>}</footer></section></div>, document.body)}
+    {cameraOpen && createPortal(<div className="loona-camera-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCamera(); }}><section className="loona-camera-dialog" role="dialog" aria-modal="true" aria-labelledby="loona-camera-title" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeCamera(); } }}><header><h2 id="loona-camera-title">Seri numarasını tara</h2><button className="loona-icon-button" type="button" aria-label="Kamerayı kapat" autoFocus onClick={closeCamera}><X size={18} /></button></header>{cameraStream ? <div className="loona-camera-preview"><div className="loona-camera-scan-frame"><video ref={videoRef} autoPlay muted playsInline /></div><canvas ref={canvasRef} hidden /><p role="status">{liveScanStatus || "Kamera görüntüsü hazırlanıyor…"}</p></div> : <div className="loona-camera-unavailable"><Camera size={30} /><p>{cameraError || "Kamera başlatılıyor…"}</p></div>}<footer><button type="button" className="loona-button loona-button-secondary" onClick={() => { closeCamera(); fileElement?.click(); }}>Fotoğraf yükle</button>{cameraStream && <button type="button" className="loona-button loona-button-primary" onClick={captureFrame}><Camera size={17} /> Tek kare tara</button>}</footer></section></div>, document.body)}
   </>;
 }
 
@@ -350,7 +431,7 @@ export function LoonaApp() {
   }, [page, serviceSource]);
 
   return <main className="loona-app">
-    {page === "home" && <><header className="loona-home-header"><img src="/loona-logo.png" alt="Loona" /><span>Loona Robot Köpek · Takip</span></header><section className="loona-home-cards" aria-label="Loona işlemleri"><HomeCard icon={<Plus />} title="Yeni Oluştur" detail="Müşteri ve seri numarası kaydet" onClick={() => { setDraft(blankDraft()); navigate("create"); }} /><HomeCard icon={<Search />} title="Sorgula" detail="Mevcut müşteri kayıtlarını sorgula" onClick={() => navigate("search")} /><HomeCard icon={<span className="loona-list-icon">☷</span>} title="Tüm Kayıtlar" detail="Kayıtlı tüm müşterileri görüntüle" onClick={() => navigate("all")} /><HomeCard icon={<Wrench />} title="Teknik Servis" detail="Servis işlemi bulunan kayıtları görüntüle" onClick={() => navigate("service")} /><HomeCard icon={<span className="loona-list-icon">▥</span>} title="Durum Raporu" detail="Loona satış ve gönderim istatistikleri" onClick={() => navigate("report")} /></section><section className="loona-activity"><div className="loona-section-heading"><div><h2>Hareketler</h2><p>Yeni kayıtlar, güncellemeler ve teknik servis başvuruları</p></div></div>{activityError ? <p className="loona-muted">Hareketler şu anda yüklenemiyor.</p> : activity.length ? <div className="loona-activity-list">{activity.map((item) => <article key={item.id}><time>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.occurred_at))}</time><span>{activityLabel(item.activity_type)}</span><strong>{item.customer_name || "İsimsiz kayıt"}</strong><small>{item.serial_number || "Seri numarası belirtilmemiş"}</small></article>)}</div> : <p className="loona-muted">Henüz hareket yok.</p>}</section></>}
+    {page === "home" && <><header className="loona-home-header"><img src="/loona-logo.png" alt="Loona" /><span>Loona Robot Köpek · Takip</span></header><section className="loona-home-cards" aria-label="Loona işlemleri"><HomeCard icon={<Plus />} title="Yeni Oluştur" detail="Müşteri ve seri numarası kaydet" onClick={() => { setDraft(blankDraft()); navigate("create"); }} /><HomeCard icon={<Search />} title="Sorgula" detail="Mevcut müşteri kayıtlarını sorgula" onClick={() => navigate("search")} /><HomeCard icon={<span className="loona-list-icon">☷</span>} title="Tüm Kayıtlar" detail="Kayıtlı tüm müşterileri görüntüle" onClick={() => navigate("all")} /><HomeCard icon={<Wrench />} title="Teknik Servis" detail="Servis işlemi bulunan kayıtları görüntüle" onClick={() => navigate("service")} /><HomeCard icon={<span className="loona-list-icon">▥</span>} title="Durum Raporu" detail="Loona satış ve gönderim istatistikleri" onClick={() => navigate("report")} /></section><section className="loona-activity"><div className="loona-section-heading"><div><h2>Hareketler</h2><p>Yeni kayıtlar, güncellemeler ve teknik servis başvuruları</p></div></div>{activityError ? <p className="loona-muted">Hareketler şu anda yüklenemiyor.</p> : activity.length ? <div className="loona-activity-list">{activity.map((item) => { const changes = activityChanges(item.changed_fields); return <article key={item.id}><time>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.occurred_at))}</time><span>{activityLabel(item.activity_type)}</span><div className="loona-activity-person"><strong>{item.customer_name || "İsimsiz kayıt"}</strong><small>{item.serial_number || "Seri numarası belirtilmemiş"}</small><small className="loona-activity-platform">{item.platform_label || "Platform belirtilmemiş"}</small></div>{changes.length > 0 && <small className="loona-activity-changes">Düzenlenen: {changes.join(", ")}</small>}</article>; })}</div> : <p className="loona-muted">Henüz hareket yok.</p>}</section></>}
 
     {page === "create" && <>{nav("Yeni kayıt")}<PageHeading title="Yeni Kayıt Oluştur" detail="Müşteri ve cihaz bilgilerini girerek yeni kayıt oluşturun." /><InlineNotice message={message} error={error} /><form className="loona-form loona-panel" onSubmit={submitRecord}><RecordFields value={draft} onChange={setDraft} showOrderStatus={false} />{draft.platform === "Kurumsal" && <section className="loona-bulk-serials"><div className="loona-section-heading"><div><h3>Cihaz seri numaraları</h3><p>Her cihazı kamerayla okutabilir veya numarayı yazabilirsin.</p></div><button className="loona-button loona-button-secondary" type="button" onClick={() => setBulkSerials((current) => [...current, { id: bulkSerialNextId.current++, value: "" }])}><Plus size={16} /> Satır ekle</button></div><div className="loona-bulk-serial-list">{bulkSerials.map((item, index) => <div className="loona-bulk-serial-row" key={item.id}><SerialField label={`Cihaz ${index + 1} · Seri Nu (S/N)`} value={item.value} onChange={(value) => setBulkSerials((current) => current.map((entry) => entry.id === item.id ? { ...entry, value } : entry))} /><button className="loona-icon-button" type="button" aria-label={`Cihaz ${index + 1} seri numarasını kaldır`} title="Satırı kaldır" onClick={() => setBulkSerials((current) => current.length === 1 ? [{ ...current[0], value: "" }] : current.filter((entry) => entry.id !== item.id))}><X size={16} /></button></div>)}</div></section>}<FaultEditor value={draft.servis.arizalar || []} onChange={(faults) => setDraft((current) => ({ ...current, servis: { ...current.servis, arizalar: faults } }))} /><div className="loona-form-actions"><button className="loona-button loona-button-primary" disabled={busy}><Plus size={16} /> {busy ? "Kaydediliyor…" : "Kaydı Oluştur"}</button></div></form></>}
 
@@ -394,3 +475,4 @@ function RecordGrid({ rows, onOpen, onCompany }: { rows: ListedRecord[]; onOpen(
 }
 function InlineNotice({ message = "", error = "" }: { message?: string; error?: string }) { if (!message && !error) return null; return <p className={`loona-notice ${error ? "is-error" : "is-success"}`} role={error ? "alert" : "status"}>{error || message}</p>; }
 function activityLabel(value: string) { return ({ record_created: "Yeni kayıt", record_updated: "Kayıt güncellendi", service_opened: "Teknik servis açıldı", service_updated: "Servis kaydı güncellendi" } as Record<string, string>)[value] || value; }
+function activityChanges(value: string) { try { const fields = JSON.parse(value) as unknown; return Array.isArray(fields) ? fields.filter((field): field is string => typeof field === "string" && field.length > 0) : []; } catch { return []; } }

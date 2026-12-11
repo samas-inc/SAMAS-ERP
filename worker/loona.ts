@@ -54,6 +54,7 @@ type ActivityRow = {
   customer_name: string;
   serial_number: string;
   platform_label: string;
+  changed_fields: string;
   occurred_at: string;
 };
 type VisitRow = {
@@ -570,7 +571,7 @@ async function handleRpc(env: Env, method: string, args: unknown[]) {
     case "siparisRaporu": return orderReport(await list(), args[0]);
     case "loonaHareketleriGetir": {
       const limit = Math.min(100, Math.max(1, Math.floor(Number(args[0]) || 50)));
-      const result = await env.DB.prepare("SELECT id, activity_type, customer_name, serial_number, platform_label, occurred_at FROM loona_activity ORDER BY occurred_at DESC, id DESC LIMIT ?").bind(limit).all<ActivityRow>();
+      const result = await env.DB.prepare("SELECT id, activity_type, customer_name, serial_number, platform_label, changed_fields, occurred_at FROM loona_activity ORDER BY occurred_at DESC, id DESC LIMIT ?").bind(limit).all<ActivityRow>();
       return result.results;
     }
     case "servisExcelOlustur": return serviceExportData(await list());
