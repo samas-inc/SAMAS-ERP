@@ -35,20 +35,56 @@ const loadOcrLibrary = async () => {
   return ocrLibrary;
 };
 const extractSerialNumbers = (value: string) => {
-  // Only accept an S/N-labelled value. Barcode digits elsewhere on the label
-  // must never be mistaken for the device serial number.
+  // Accept only the printed S/N field, never the barcode data elsewhere on the box.
   const text = value.toUpperCase();
   const matches: string[] = [];
-  const labels = /\bS\s*(?:[/\\|]\s*)?N\s*[:.]?\s*/g;
+  const labels = /\bS\s*(?:[/\\|]\s*)?N\b\s*[:.]?\s*/g;
   for (const label of text.matchAll(labels)) {
     const start = (label.index ?? 0) + label[0].length;
     const nearby = text.slice(start, start + 100);
-    const serial = nearby.match(/M\s*[O0]?\s*0*4\s*[/|\\-]?\s*K\s*Y(?:[\s-]*[A-Z0-9]){8,16}/);
+    const serial = nearby.match(/M\s*[O0]{0,3}\s*4\s*[/|\\-]?\s*K\s*Y((?:[A-Z0-9][\s-]*){8,16})/);
     if (!serial) continue;
     const compact = serial[0].replace(/\s+/g, "").replace(/[|\\-]/g, "/");
-    matches.push(compact.replace(/^M[O0]?0*4\/?KY/, "M004/KY"));
+    matches.push(compact.replace(/^M[O0]{0,3}4\/?KY/, "M004/KY"));
   }
   return [...new Set(matches)];
+};
+
+const recognizeSerialImage = async (worker: OcrWorker, input: File | HTMLCanvasElement) => {
+  let bitmap: ImageBitmap | null = null;
+  try {
+    if (input instanceof HTMLCanvasElement) bitmap = await createImageBitmap(input);
+    else bitmap = await createImageBitmap(input);
+    const { width, height } = bitmap;
+    const regions = [
+      { x: 0, y: 0, w: 1, h: 1 },
+      { x: 0, y: 0, w: 0.66, h: 0.66 },
+      { x: 0.34, y: 0, w: 0.66, h: 0.66 },
+      { x: 0, y: 0.34, w: 0.66, h: 0.66 },
+      { x: 0.34, y: 0.34, w: 0.66, h: 0.66 },
+    ];
+    const found = new Map<string, number>();
+    for (const region of regions) {
+      const sx = Math.round(width * region.x), sy = Math.round(height * region.y);
+      const sw = Math.max(1, Math.round(width * region.w)), sh = Math.max(1, Math.round(height * region.h));
+      const scale = Math.min(2.4, 3200 / Math.max(sw, sh));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(sw * scale));
+      canvas.height = Math.max(1, Math.round(sh * scale));
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) continue;
+      context.filter = "grayscale(1) contrast(1.65) brightness(1.08)";
+      context.drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      context.filter = "none";
+      const result = await worker.recognize(canvas);
+      extractSerialNumbers(result.data.text).forEach((serial) => found.set(serial, (found.get(serial) || 0) + 1));
+    }
+    if (!found.size) return [];
+    const ranked = [...found].sort((a, b) => b[1] - a[1]);
+    return ranked.length > 1 && ranked[0][1] === ranked[1][1] ? ranked.filter((item) => item[1] === ranked[0][1]).map(([serial]) => serial) : [ranked[0][0]];
+  } finally {
+    bitmap?.close();
+  }
 };
 
 const platforms = ["Shopify", "ikas", "Trendyol", "Hepsiburada", "Kurumsal"];
@@ -165,20 +201,17 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
           if (!cancelled && event.status === "recognizing text") setLiveScanStatus(`Canlı taranıyor · %${Math.round((event.progress || 0) * 100)}`);
         } });
         if (cancelled) return;
-        setLiveScanStatus("Etiketin tamam? g?r?nt?de olsun; S/N sat?r? aran?yor.");
+        setLiveScanStatus("Etiketin tamam\u0131 g\u00f6r\u00fcnt\u00fcde olsun; S/N sat\u0131r\u0131 aran\u0131yor.");
         while (!cancelled) {
           if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth && video.videoHeight) {
-            // Scan the full camera image so the S/N line can sit anywhere in frame.
-            canvas.width = Math.max(1, Math.round(video.videoWidth * 1.5));
-            canvas.height = Math.max(1, Math.round(video.videoHeight * 1.5));
+            // Keep the source at camera resolution; recognition scans the full image and overlapping regions.
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
             const context = canvas.getContext("2d", { willReadFrequently: true });
             if (context) {
-              context.filter = "grayscale(1) contrast(1.6) brightness(1.08)";
               context.drawImage(video, 0, 0, canvas.width, canvas.height);
-              context.filter = "none";
-              const result = await worker.recognize(canvas);
+              const serials = await recognizeSerialImage(worker, canvas);
               if (cancelled) break;
-              const serials = extractSerialNumbers(result.data.text);
               if (serials.length === 1) {
                 onChangeRef.current(serials[0]);
                 setScanStatus("Seri numarası canlı kameradan okundu.");
@@ -186,7 +219,7 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
                 setCameraStream(null);
                 break;
               }
-              setLiveScanStatus(serials.length > 1 ? "Birden fazla S/N etiketi bulundu; yaln?zca hedef etiketi g?r?nt?de b?rak?n." : "S/N etiketi aran?yor?");
+              setLiveScanStatus(serials.length > 1 ? "Birden fazla S/N etiketi bulundu; yaln\u0131zca hedef etiketi g\u00f6r\u00fcnt\u00fcde b\u0131rak\u0131n." : "S/N etiketi aran\u0131yor\u2026");
             }
           }
           await new Promise<void>((resolve) => { timeoutId = window.setTimeout(resolve, 500); });
@@ -211,7 +244,7 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
     try {
       const library = await loadOcrLibrary();
       const worker = await library.createWorker("eng", 1, { logger: (event) => { if (event.status) setScanStatus(event.status === "recognizing text" ? `Metin okunuyor · %${Math.round((event.progress || 0) * 100)}` : "OCR hazırlanıyor…"); } });
-      try { const result = await worker.recognize(file); const serials = extractSerialNumbers(result.data.text); if (serials.length !== 1) throw new Error(serials.length ? "Fotoğrafta birden fazla seri numarası bulundu." : "Seri numarası net okunamadı. Numarayı yakınlaştırıp yeniden deneyin."); onChange(serials[0]); setScanStatus("Seri numarası okundu."); }
+      try { const serials = await recognizeSerialImage(worker, file); if (serials.length !== 1) throw new Error(serials.length ? "Fotoğrafta birden fazla seri numarası bulundu." : "Seri numarası net okunamadı. Numarayı yakınlaştırıp yeniden deneyin."); onChange(serials[0]); setScanStatus("Seri numarası okundu."); }
       finally { await worker.terminate(); }
     } catch (cause) { setScanStatus(cause instanceof Error ? cause.message : "Seri numarası okunamadı."); }
     if (fileElement) fileElement.value = "";
