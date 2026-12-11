@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, Camera, ChevronLeft, Download, ExternalLink, FileText, Plus, Search, Wrench, X } from "lucide-react";
+import { CalendarDays, Camera, Check, ChevronLeft, Download, ExternalLink, FileText, Plus, Search, Wrench, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { CSSProperties, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildLoonaWorkbook } from "@/features/loona/xlsx";
@@ -47,8 +47,8 @@ const extractSerialNumbers = (value: string) => {
   return [...new Set(found)];
 };
 
-const recognizeSerialImage = async (worker: OcrWorker, input: File | HTMLCanvasElement, thorough = true) => {
-  await worker.setParameters({ tessedit_pageseg_mode: "11" });
+const recognizeSerialImage = async (worker: OcrWorker, input: File | HTMLCanvasElement, thorough = true, pageMode = "11") => {
+  await worker.setParameters({ tessedit_pageseg_mode: pageMode });
   const first = await worker.recognize(input);
   const firstMatches = extractSerialNumbers(first.data.text);
   if (firstMatches.length) return firstMatches;
@@ -170,6 +170,7 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [cameraError, setCameraError] = useState("");
   const [liveScanStatus, setLiveScanStatus] = useState("");
+  const [detectedSerial, setDetectedSerial] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const onChangeRef = useRef(onChange);
@@ -192,7 +193,6 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
         worker = await library.createWorker("eng", 1, { logger: (event) => {
           if (!cancelled && event.status === "recognizing text") setLiveScanStatus(`Canl\u0131 kamera taran\u0131yor \u00b7 %${Math.round((event.progress || 0) * 100)}`);
         } });
-        await worker.setParameters({ tessedit_pageseg_mode: "11" });
         while (!cancelled) {
           if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth && video.videoHeight) {
             frame.width = video.videoWidth;
@@ -200,15 +200,15 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
             const context = frame.getContext("2d");
             if (context) {
               context.drawImage(video, 0, 0, frame.width, frame.height);
-              // Keep live preview responsive with a quick pass, then periodically
-              // retry using the same contrast and page-mode fallbacks as photo OCR.
-              const serials = await recognizeSerialImage(worker, frame, failedFrames >= 2);
+              // Rotate OCR page modes on live frames; every third pass also tries
+              // the contrast-enhanced fallback used for uploaded photos.
+              const pageMode = ["11", "6", "7"][failedFrames % 3];
+              const serials = await recognizeSerialImage(worker, frame, failedFrames % 3 === 2, pageMode);
               if (cancelled) break;
               if (serials.length === 1) {
                 failedFrames = 0;
-                onChangeRef.current(serials[0]);
-                setScanStatus("Seri numaras\u0131 canl\u0131 kameradan okundu.");
-                setCameraOpen(false);
+                setDetectedSerial(serials[0]);
+                setLiveScanStatus("Seri numaras\u0131 bulundu. Onay i\u015faretine bas\u0131n.");
                 setCameraStream(null);
                 break;
               }
@@ -238,14 +238,15 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
     try {
       const library = await loadOcrLibrary();
       const worker = await library.createWorker("eng", 1, { logger: (event) => { if (event.status) setScanStatus(event.status === "recognizing text" ? `Metin okunuyor · %${Math.round((event.progress || 0) * 100)}` : "OCR hazırlanıyor…"); } });
-      try { const serials = await recognizeSerialImage(worker, file); if (serials.length !== 1) throw new Error(serials.length ? "Fotoğrafta birden fazla seri numarası bulundu." : "Seri numarası net okunamadı. Numarayı yakınlaştırıp yeniden deneyin."); onChange(serials[0]); setScanStatus("Seri numarası okundu."); }
+      try { const serials = await recognizeSerialImage(worker, file); if (serials.length !== 1) throw new Error(serials.length ? "Fotoğrafta birden fazla seri numarası bulundu." : "Seri numarası net okunamadı. Numarayı yakınlaştırıp yeniden deneyin."); setDetectedSerial(serials[0]); setLiveScanStatus("Foto\u011frafta seri numaras\u0131 bulundu. Onay i\u015faretine bas\u0131n."); setCameraOpen(true); }
       finally { await worker.terminate(); }
     } catch (cause) { setScanStatus(cause instanceof Error ? cause.message : "Seri numarası okunamadı."); }
     if (fileElement) fileElement.value = "";
   };
   const openCamera = async () => {
     setCameraError("");
-    setLiveScanStatus("Etiket kadraj\u0131n herhangi bir yerinde olabilir; otomatik tarama ba\u015fl\u0131yor.");
+    setDetectedSerial("");
+    setLiveScanStatus("Etiketi g\u00f6r\u00fcnt\u00fcn\u00fcn herhangi bir yerinde g\u00f6sterin.");
     if (!navigator.mediaDevices?.getUserMedia) { setCameraError("Canl\u0131 kamera bu taray\u0131c\u0131da kullan\u0131lam\u0131yor. Foto\u011fraf y\u00fckleyebilirsiniz."); setCameraOpen(true); return; }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
@@ -270,10 +271,18 @@ function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: str
       else setScanStatus("Kamera foto\u011fraf\u0131 al\u0131namad\u0131.");
     }, "image/jpeg", 0.94);
   };
-  const closeCamera = () => { setCameraOpen(false); setCameraStream(null); setLiveScanStatus(""); };
+  const confirmDetectedSerial = () => {
+    if (!detectedSerial) return;
+    onChangeRef.current(detectedSerial);
+    setScanStatus("Seri numaras\u0131 kameradan okundu.");
+    setDetectedSerial("");
+    setCameraOpen(false);
+    setCameraStream(null);
+  };
+  const closeCamera = () => { setCameraOpen(false); setCameraStream(null); setDetectedSerial(""); setLiveScanStatus(""); };
   return <>
     <label className="loona-field">{label}<span className="loona-serial-input"><input value={value} autoComplete="off" onChange={(event) => onChange(event.target.value)} /><button type="button" className="loona-icon-button" aria-label="Kamerayla foto&#287;raf &#231;ek" title="Kamerayla foto&#287;raf &#231;ekip seri numaras&#305;n&#305; okut" onClick={() => void openCamera()}><Camera size={18} /></button><input ref={setFileElement} className="loona-file-capture" type="file" accept="image/*" capture="environment" onChange={(event) => void readPhoto(event.target.files?.[0])} /></span>{scanStatus && <small className="loona-muted" role="status">{scanStatus}</small>}</label>
-    {cameraOpen && createPortal(<div className="loona-camera-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCamera(); }}><section className="loona-camera-dialog" role="dialog" aria-modal="true" aria-labelledby="loona-camera-title" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeCamera(); } }}><header><h2 id="loona-camera-title">Seri numaras&#305; foto&#287;raf&#305;</h2><button className="loona-icon-button" type="button" aria-label="Kameray&#305; kapat" autoFocus onClick={closeCamera}><X size={18} /></button></header>{cameraStream ? <div className="loona-camera-preview"><div className="loona-camera-scan-frame"><video ref={videoRef} autoPlay muted playsInline /></div><canvas ref={canvasRef} hidden /><p role="status">{liveScanStatus || "S/N etiketi kadraj\u0131n herhangi bir yerinde olabilir; otomatik taran\u0131yor."}</p></div> : <div className="loona-camera-unavailable"><Camera size={30} /><p>{cameraError || "Kamera ba\u015flat\u0131l\u0131yor\u2026"}</p></div>}<footer><button type="button" className="loona-button loona-button-secondary" onClick={() => { closeCamera(); fileElement?.click(); }}>Foto&#287;raf y&#252;kle</button>{cameraStream && <button type="button" className="loona-button loona-button-primary" onClick={captureFrame}><Camera size={17} /> Foto&#287;raf&#305; &#231;ek ve okut</button>}</footer></section></div>, document.body)}
+    {cameraOpen && createPortal(<div className="loona-camera-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCamera(); }}><section className="loona-camera-dialog" role="dialog" aria-modal="true" aria-labelledby="loona-camera-title" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeCamera(); } }}><header><h2 id="loona-camera-title">Seri numaras&#305; okut</h2><button className="loona-icon-button" type="button" aria-label="Kameray&#305; kapat" autoFocus onClick={closeCamera}><X size={18} /></button></header>{cameraStream ? <div className="loona-camera-preview"><div className="loona-camera-scan-frame"><video ref={videoRef} autoPlay muted playsInline /></div><canvas ref={canvasRef} hidden /><p role="status">{liveScanStatus || "Etiketi g\u00f6r\u00fcnt\u00fcn\u00fcn herhangi bir yerinde g\u00f6stermen yeterli."}</p></div> : detectedSerial ? <div className="loona-camera-result"><Check size={28} aria-hidden="true" /><span>Bulunan seri numaras&#305;</span><strong>{detectedSerial}</strong><p>Do&#287;ruysa onay i&#351;aretine bas.</p></div> : <div className="loona-camera-unavailable"><Camera size={30} /><p>{cameraError || "Kamera ba\u015flat\u0131l\u0131yor\u2026"}</p></div>}<footer>{detectedSerial ? <><button type="button" className="loona-button loona-button-secondary" onClick={() => void openCamera()}><Camera size={17} /> Yeniden tara</button><button type="button" className="loona-button loona-button-primary" aria-label="Okunan seri numaras\u0131n\u0131 inputa aktar" onClick={confirmDetectedSerial}><Check size={18} /> Kullan</button></> : <><button type="button" className="loona-button loona-button-secondary" onClick={() => { closeCamera(); fileElement?.click(); }}>Foto&#287;raf y&#252;kle</button>{cameraStream && <button type="button" className="loona-button loona-button-primary" onClick={captureFrame}><Camera size={17} /> Foto&#287;raf&#305; &#231;ek ve okut</button>}</>}</footer></section></div>, document.body)}
   </>;
 }
 
