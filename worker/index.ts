@@ -1,4 +1,5 @@
 import type { D1Database } from "@cloudflare/workers-types";
+import { handleLoonaRequest } from "./loona";
 
 interface Env {
   DB: D1Database;
@@ -202,6 +203,10 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
 
   if (url.pathname === "/health" && method === "GET") {
     return json({ status: "ok" }, 200, origin);
+  }
+
+  if (url.pathname === "/api/loona/rpc") {
+    return handleLoonaRequest(request, env);
   }
 
   if (url.pathname === "/api/products" && method === "GET") {

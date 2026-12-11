@@ -17,7 +17,7 @@
 }
 
 * { box-sizing: border-box; padding: 0; margin: 0; }
-html, body { min-height: 100%; max-width: 100%; }
+html, body { min-height: 100%; max-width: 100%; overflow-x: clip; }
 body {
   min-height: 100vh;
   color: var(--foreground);
@@ -82,6 +82,7 @@ a { color: inherit; text-decoration: none; }
   transition: color .18s ease, background .18s ease, border-color .18s ease, transform .18s ease;
 }
 .nav-link svg { flex: 0 0 auto; color: #81889c; transition: color .18s ease; }
+.loona-nav-logo { width: 38px; height: 26px; flex: 0 0 auto; object-fit: contain; }
 .nav-link:hover { color: #eeedfa; background: rgb(255 255 255 / 4%); transform: translateX(2px); }
 .nav-link:hover svg { color: #b7aaff; }
 .nav-link.active {
@@ -128,6 +129,7 @@ a { color: inherit; text-decoration: none; }
 
 .main-panel { width: calc(100% - 248px); min-height: 100vh; margin-left: 248px; }
 .page-content { width: min(100%, 1500px); margin: 0 auto; padding: 64px 58px 54px; }
+.app-shell, .main-panel, .page-content { min-width: 0; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 35px; }
 .eyebrow { display: flex; align-items: center; gap: 9px; margin-bottom: 10px; color: #9990c6; font-size: 9px; font-weight: 700; letter-spacing: 1.65px; }
 .connection-indicator { display: inline-flex; align-items: center; }
@@ -180,6 +182,8 @@ h1, h2 { font-family: var(--font-heading); }
   background: linear-gradient(90deg, transparent, rgb(185 169 255 / 55%), transparent);
   content: "";
 }
+.loona-page-heading { display: none; }
+.page-content#loona { padding-top: 24px; padding-bottom: 22px; }
 .catalog-heading { position: relative; display: flex; min-height: 75px; align-items: center; justify-content: space-between; gap: 14px; padding: 0 22px; border-bottom: 1px solid rgb(255 255 255 / 7%); }
 .catalog-heading h2 { display: flex; align-items: center; gap: 10px; color: #eeedf8; font-size: 14px; font-weight: 650; letter-spacing: -.3px; }
 .table-count { display: inline-grid; min-width: 23px; height: 22px; padding: 0 6px; color: #beb1ff; background: rgb(148 123 248 / 12%); border: 1px solid rgb(173 153 255 / 15%); border-radius: 7px; font: 600 10px var(--font-body); place-items: center; }
@@ -308,15 +312,17 @@ h1, h2 { font-family: var(--font-heading); }
   .archive-action { width: 24px; min-height: 25px; }
 }
 @media (max-width: 680px) {
+  .app-shell, .main-panel, .page-content { width: 100%; max-width: 100%; overflow-x: clip; }
   .sidebar { position: static; width: 100%; align-items: center; justify-content: space-between; padding: 8px 14px; border-right: 0; border-bottom: 1px solid var(--line); backdrop-filter: none; -webkit-backdrop-filter: none; }
   .brand { width: 124px; height: 42px; margin: 0 0 0 2px; }
   .brand-logo { width: 124px; height: 42px; object-fit: contain; object-position: left center; }
   .brand-mark { width: 32px; height: 32px; border-radius: 10px; }
   .brand-name { font-size: 18px; }
-  .side-nav { position: fixed; inset: auto 0 0; z-index: 3; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; overflow: visible; padding: 5px max(8px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); background: rgb(14 16 26 / 94%); border-top: 1px solid var(--line); box-shadow: 0 -8px 28px rgb(0 0 0 / 24%); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+  .side-nav { position: fixed; inset: auto 0 0; z-index: 3; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; overflow: visible; padding: 5px max(8px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); background: rgb(14 16 26 / 94%); border-top: 1px solid var(--line); box-shadow: 0 -8px 28px rgb(0 0 0 / 24%); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
   .nav-link { min-width: 0; min-height: 48px; flex-direction: column; justify-content: center; gap: 3px; padding: 3px 1px; border: 1px solid transparent; border-radius: 9px; font-size: clamp(7px, 2.35vw, 9px); line-height: 1.1; text-align: center; }
-  .nav-link > span { display: block; max-width: 100%; white-space: nowrap; }
+  .nav-link > span { display: block; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
   .nav-link svg { width: 17px; height: 17px; }
+  .loona-nav-logo { width: 25px; height: 16px; }
   .nav-link.active { color: #e9e3ff; background: rgb(145 119 247 / 12%); border-color: rgb(177 157 255 / 15%); }
   .nav-link.active::before { top: 3px; right: 12px; bottom: auto; left: 12px; width: auto; height: 2px; border-radius: 0 0 3px 3px; }
   .pwa-install-wrap { margin: 0; padding: 0; }
@@ -325,6 +331,7 @@ h1, h2 { font-family: var(--font-heading); }
   .pwa-install-help { top: calc(100% + 7px); right: 0; bottom: auto; left: auto; z-index: 5; width: min(260px, calc(100vw - 32px)); }
   .main-panel { width: 100%; margin-left: 0; }
   .page-content { padding: 24px 14px calc(68px + env(safe-area-inset-bottom)); scroll-margin-top: 66px; }
+  .page-content#loona { padding-top: 18px; padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
   .page-heading { align-items: flex-start; margin-bottom: 18px; gap: 12px; }
   .page-heading h1 { font-size: 26px; }
   .page-heading p { max-width: 230px; font-size: 11px; line-height: 1.5; }
@@ -375,6 +382,267 @@ h1, h2 { font-family: var(--font-heading); }
 .report-grid .summary-card { min-height: 100px; padding: 11px 14px; }
 .report-grid .summary-card strong { margin: 3px 0 2px; }
 .category-report { display: flex; flex-direction: column; gap: 19px; padding: 23px; }
+
+/* Loona screens are rendered directly in the ERP page. */
+.loona-app { width: 100%; min-width: 0; color: #f0f1f8; }
+.loona-home-header { display: grid; justify-items: center; gap: 4px; padding: 2px 0 14px; }
+.loona-home-header img { width: min(180px, 45vw); height: 62px; object-fit: contain; }
+.loona-home-header span,.loona-muted { color: #9298ab; font-size: 12px; }
+.loona-home-cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
+.loona-home-card:nth-child(5) .loona-home-icon { color: #f0c987; background: rgb(199 136 47 / 15%); }
+.loona-service-list-section { scroll-margin-top: 16px; margin-top: 18px; }
+.loona-service-toolbar { display:flex; justify-content:flex-end; margin:-8px 0 14px; }
+.loona-service-toolbar .loona-button { min-height:40px; }
+.loona-service-source-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin:0 0 12px; }
+.loona-service-source-tabs button { display:flex; min-width:0; min-height:42px; align-items:center; justify-content:space-between; gap:8px; padding:8px 11px; border:1px solid var(--line); border-radius:10px; color:#b5b9c9; background:rgb(24 27 40 / 72%); font:600 12px var(--font-body); cursor:pointer; }
+.loona-service-source-tabs button strong { color:#e9e5fb; font-size:14px; }
+.loona-service-source-tabs button.is-active { border-color:rgb(169 148 255 / 48%); color:#e7e0ff; background:rgb(145 119 247 / 14%); }
+.loona-service-source-tabs button.is-active strong { color:#c4adff; }
+.loona-home-card { display: grid; min-width: 0; min-height: 142px; grid-template-rows: 38px auto auto; align-content: start; justify-items: start; gap: 9px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; color: #eeedf8; background: linear-gradient(145deg,rgb(28 31 46 / 88%),rgb(17 19 30 / 90%)); text-align: left; cursor: pointer; transition: border-color .15s ease,transform .15s ease,background .15s ease; }
+.loona-home-card:hover { transform: translateY(-2px); border-color: rgb(169 148 255 / 42%); background: linear-gradient(145deg,rgb(34 36 54 / 96%),rgb(17 19 30 / 94%)); }
+.loona-home-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 11px; color: #bcaeff; background: rgb(147 122 247 / 15%); }
+.loona-home-icon svg { width: 19px; height: 19px; }
+.loona-home-card:nth-child(2) .loona-home-icon { color: #9dc5ff; background: rgb(76 130 225 / 16%); }
+.loona-home-card:nth-child(3) .loona-home-icon { color: #c0afff; background: rgb(128 102 241 / 19%); }
+.loona-home-card strong { font-size: 14px; }
+.loona-home-card small { color: #9298ab; font-size: 12px; line-height: 1.45; }
+.loona-list-icon { font-size: 23px; line-height: 1; }
+.loona-activity,.loona-panel { min-width: 0; margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: linear-gradient(145deg,rgb(28 31 46 / 70%),rgb(17 19 30 / 78%)); }
+.loona-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.loona-section-heading h2,.loona-panel h2 { margin: 0; color: #eeedf8; font-size: 16px; }
+.loona-section-heading p,.loona-panel > p { margin: 5px 0 0; color: #9298ab; font-size: 12px; line-height: 1.5; }
+.loona-activity-list { display: grid; }
+.loona-activity-list article { display: grid; grid-template-columns: 130px minmax(110px,.7fr) minmax(0,1.4fr) minmax(0,1fr); align-items: center; gap: 10px; min-height: 42px; border-top: 1px solid var(--line); font-size: 12px; }
+.loona-activity-list time,.loona-activity-list small { color: #9298ab; }
+.loona-activity-list strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.loona-activity-list small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.loona-back { display: inline-flex; align-items: center; gap: 2px; margin: 0 0 16px; padding: 0; border: 0; color: #b4a4ff; background: transparent; font: 650 13px var(--font-heading); cursor: pointer; }
+.loona-back span { margin-left: 8px; color: #9298ab; font: 500 12px var(--font-body); }
+.loona-page-title { margin-bottom: 16px; }
+.loona-page-title h1,.loona-list-heading h1 { margin: 0; color: #f0effb; font-size: 25px; font-weight: 700; letter-spacing: -.8px; }
+.loona-page-title p { margin-top: 5px; color: #9298ab; font-size: 12px; }
+.loona-panel { margin: 0 0 12px; }
+.loona-panel h2 { margin-bottom: 13px; }
+.loona-form { display: grid; gap: 15px; }
+.loona-form > h2 { margin: 4px 0 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); color: #d9d6ee; font-size: 15px; }
+.loona-form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.loona-field { display: grid; min-width: 0; gap: 6px; color: #b8bdcc; font-size: 12px; font-weight: 650; }
+.loona-field input,.loona-field select,.loona-field textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 42px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; color: #eeedf7; background: rgb(7 9 16 / 48%); font: 500 13px var(--font-body); }
+.loona-field textarea { min-height: 78px; resize: vertical; }
+.loona-field input::placeholder,.loona-field textarea::placeholder { color: #70778a; }
+.loona-field input:focus,.loona-field textarea:focus { outline: 2px solid rgb(169 148 255 / 26%); border-color: #947cf2; }
+.loona-select { position: relative; z-index: 1; width: 100%; min-width: 0; }
+.loona-select.is-open { z-index: 60; }
+.loona-select-trigger { display: flex; box-sizing: border-box; width: 100%; min-height: 42px; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 13px; border: 1px solid var(--line); border-radius: 10px; color: #eeedf7; background: rgb(7 9 16 / 58%); font: 500 13px var(--font-body); text-align: left; cursor: pointer; transition: border-color .16s ease, box-shadow .16s ease, background .16s ease; }
+.loona-select-trigger:hover { border-color: rgb(169 148 255 / 48%); background: #111320; }
+.loona-select-trigger:focus-visible,.loona-select.is-open .loona-select-trigger { outline: 2px solid rgb(169 148 255 / 25%); border-color: #947cf2; }
+.loona-select-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.loona-select-chevron { flex: 0 0 auto; color: #c8baff; transform: rotate(-90deg); transition: transform .16s ease; }
+.loona-select.is-open .loona-select-chevron { transform: rotate(90deg); }
+.loona-select-menu { z-index: 1300; display: grid; overflow: auto; padding: 5px; border: 1px solid rgb(169 148 255 / 34%); border-radius: 12px; background: linear-gradient(160deg, #202033 0%, #11131e 80%); box-shadow: 0 16px 38px rgb(0 0 0 / 48%), 0 0 0 1px rgb(255 255 255 / 3%) inset; overscroll-behavior: contain; scrollbar-color: #57516f #171824; scrollbar-width: thin; }
+.loona-select-option { display: flex; width: 100%; min-height: 40px; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 11px; border: 0; border-radius: 8px; color: #d9d8e6; background: transparent; font: 500 13px var(--font-body); text-align: left; cursor: pointer; }
+.loona-select-option:hover,.loona-select-option.is-active { color: #f3efff; background: rgb(152 126 246 / 18%); }
+.loona-select-option[aria-selected="true"] { color: #c7b8ff; font-weight: 700; }
+.loona-select-option:focus { outline: 0; }
+.loona-select-option > span { color: #ad96ff; font-size: 15px; }
+.loona-form-grid:has(.loona-select.is-open),.loona-fault-card:has(.loona-select.is-open) { overflow: visible; }
+.loona-date-input,.loona-serial-input { position: relative; display: block; min-width: 0; }
+.loona-date-input > input,.loona-serial-input > input { width: 100%; padding-right: 54px; }
+.loona-serial-input .loona-icon-button { position: absolute; top: 50%; right: 5px; z-index: 1; width: 34px; height: 34px; border: 0; border-radius: 8px; color: #bcaeff; background: transparent; transform: translateY(-50%); }
+.loona-serial-input .loona-icon-button:hover { background: rgb(169 148 255 / 10%); }
+.loona-file-capture { position: absolute!important; width: 1px!important; height: 1px!important; overflow: hidden!important; clip: rect(0,0,0,0)!important; white-space: nowrap!important; }
+.loona-camera-backdrop { position: fixed; inset: 0; z-index: 1500; display: grid; place-items: center; padding: max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom)); background: rgb(4 5 10 / 84%); backdrop-filter: blur(8px); }
+.loona-camera-dialog { display: flex; width: min(520px,100%); max-height: 92dvh; flex-direction: column; overflow: hidden; border: 1px solid rgb(169 148 255 / 30%); border-radius: 18px; color: #eeedf7; background: linear-gradient(145deg,#191c2a,#10121d); box-shadow: 0 24px 70px rgb(0 0 0 / 55%); }
+.loona-camera-dialog > header { display: flex; min-height: 58px; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px 10px 18px; border-bottom: 1px solid var(--line); }
+.loona-camera-dialog > header h2 { margin: 0; font-size: 16px; }
+.loona-camera-preview { display: grid; min-height: 0; justify-items: center; gap: 10px; padding: 12px; }
+.loona-camera-preview video { display: block; width: 100%; max-height: min(58dvh,560px); aspect-ratio: 4 / 3; border-radius: 12px; background: #07080c; object-fit: contain; }
+.loona-camera-preview p,.loona-camera-unavailable p { margin: 0; color: #a5a9bb; font-size: 12px; line-height: 1.5; text-align: center; }
+.loona-camera-unavailable { display: grid; min-height: 150px; place-content: center; justify-items: center; gap: 12px; padding: 18px; color: #bcaeff; }
+.loona-camera-dialog > footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
+.loona-native-date-wrap { position: absolute; top: 50%; right: 5px; display: grid; width: 34px; height: 34px; place-items: center; border: 0; border-radius: 8px; color: #aaa0d4; background: transparent; transform: translateY(-50%); }
+.loona-native-date-wrap button { position: relative; z-index: 1; display: grid; width: 100%; height: 100%; place-items: center; padding: 0; border: 0; border-radius: inherit; color: inherit; background: transparent; cursor: pointer; }
+.loona-native-date-wrap button:hover { color: #d4caff; background: rgb(169 148 255 / 10%); }
+.loona-native-date-wrap button:focus-visible { outline: 2px solid #947cf2; outline-offset: 2px; }
+.loona-native-date-wrap input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
+.loona-form-actions { display: flex; justify-content: flex-end; }
+.loona-button { display: inline-flex; min-width: 0; min-height: 40px; align-items: center; justify-content: center; gap: 7px; padding: 9px 13px; border: 1px solid var(--line); border-radius: 10px; color: #e7e5f3; background: rgb(255 255 255 / 5%); font: 650 12px var(--font-body); line-height: 1.25; text-align: center; cursor: pointer; }
+.loona-button:disabled { opacity: .55; cursor: wait; }
+.loona-button-primary { border-color: rgb(216 206 255 / 30%); color: white; background: linear-gradient(135deg,#a18bff,#765be7 72%,#6a52d4); }
+.loona-button-success { border-color: rgb(52 211 153 / 28%); color: #d8f8e5; background: rgb(16 185 129 / 12%); }
+.loona-button-secondary { background: rgb(255 255 255 / 5%); }
+.loona-fault-editor { display: grid; gap: 10px; }
+.loona-fault-editor > .loona-section-heading { align-items: center; margin: 2px 0; }
+.loona-fault-editor > .loona-section-heading h3 { margin: 0; color: #d9d6ee; font-size: 15px; }
+.loona-fault-editor > .loona-section-heading p { margin: 4px 0 0; color: #9298ab; font-size: 11px; }
+.loona-fault-card { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: rgb(255 255 255 / 2%); }
+.loona-fault-card-heading { display: flex; align-items: center; justify-content: space-between; }
+.loona-icon-button { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid var(--line); border-radius: 50%; color: #c6c8d3; background: rgb(255 255 255 / 5%); cursor: pointer; }
+.loona-notice { margin: 10px 0; padding: 10px 12px; border: 1px solid rgb(52 211 153 / 24%); border-radius: 9px; color: #aee8c7; background: rgb(16 185 129 / 9%); font-size: 12px; white-space: pre-wrap; }
+.loona-notice.is-error { border-color: rgb(248 113 113 / 25%); color: #ffc3c3; background: rgb(239 68 68 / 8%); }
+.loona-list-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 15px; margin: 0 0 12px; }
+.loona-list-heading > div:first-child { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.loona-list-heading h1 { font-size: 24px; }
+.loona-count { max-width: 190px; padding: 7px 10px; border: 1px solid rgb(169 148 255 / 20%); border-radius: 24px; color: #c8c2eb; background: rgb(143 121 244 / 11%); font-size: 11px; line-height: 1.25; }
+.loona-export-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.loona-platform-summary { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 8px; margin-bottom: 12px; }
+.loona-platform-summary article { display: flex; min-width: 0; min-height: 60px; align-items: center; justify-content: space-between; gap: 6px; padding: 9px; border: 1px solid var(--line); border-radius: 11px; background: linear-gradient(145deg,rgb(28 31 46 / 78%),rgb(17 19 30 / 82%)); }
+.loona-logo { display: block; width: auto; max-width: min(100%,105px); height: auto; max-height: 28px; object-fit: contain; }
+.loona-platform-text { overflow: hidden; color: #d6d0f5; font-size: 10px; font-weight: 650; text-overflow: ellipsis; }
+.loona-platform-summary article .loona-logo { padding: 0; border-radius: 0; background: transparent; }
+.loona-platform-summary article strong { color: #f1efff; font-size: 19px; }
+.loona-filters { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(150px,.7fr); gap: 12px; padding: 13px; }
+.loona-record-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.loona-record-card { position: relative; display: grid; min-width: 0; min-height: 150px; align-content: start; gap: 8px; padding: 14px 96px 48px 14px; border: 1px solid var(--line); border-radius: 13px; color: #eff0f7; background: linear-gradient(145deg,rgb(28 31 46 / 86%),rgb(17 19 30 / 90%)); text-align: left; cursor: pointer; }
+.loona-record-card.has-service { border-left: 3px solid #d89a46; }
+.loona-record-card.has-service:hover { border-left-color: #efb85f; }
+.loona-record-card:hover { border-color: rgb(169 148 255 / 38%); }
+.loona-record-card > strong { overflow-wrap: anywhere; font-size: 15px; }
+.loona-record-card > span:not(.loona-platform-text) { color: #9298ab; font-size: 12px; }
+.loona-record-card > .loona-record-serial { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+.loona-record-card > .loona-record-product { position: absolute; top: 12px; right: 12px; width: 64px; height: 64px; object-fit: contain; border-radius: 12px; background: rgb(255 255 255 / 5%); }
+.loona-record-card > .loona-logo { position: absolute; top: 82px; right: 12px; width: 80px; height: 28px; max-width: 80px; max-height: 28px; box-sizing: border-box; padding: 3px 5px; border-radius: 6px; object-fit: contain; }
+.loona-record-card > .loona-logo { background: transparent; }
+.loona-record-card > .loona-platform-text { position: absolute; top: 82px; right: 12px; display: block; width: 80px; max-width: 80px; box-sizing: border-box; overflow: hidden; padding: 4px 7px; border: 1px solid rgb(169 148 255 / 24%); border-radius: 20px; color: #d8d0ff; background: rgb(143 121 244 / 12%); text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.loona-record-phone { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.loona-call-button { position:absolute; z-index:2; right:12px; bottom:10px; display:inline-flex; min-width:46px; min-height:32px; align-items:center; justify-content:center; padding:5px 9px; border:1px solid rgb(52 211 153 / 32%); border-radius:9px; color:#9be7be; background:#142b28; font:650 11px var(--font-body); text-decoration:none; pointer-events:auto; touch-action:manipulation; }
+.loona-call-button:hover,.loona-call-button:focus-visible { border-color:#42b98b; color:#c6f8db; background:#193a32; outline:0; }
+.loona-service-badge { display:inline-flex; width:max-content; align-items:center; gap:5px; padding:5px 8px; border-radius:20px; color:#f0c987; background:rgb(199 136 47 / 15%); font-size:10px; }
+.loona-company-card { grid-template-columns: minmax(0,1fr) 110px; align-items: center; padding: 16px; cursor: default; }
+.loona-company-card p,.loona-company-card small { color: #9298ab; font-size: 12px; }
+.loona-company-card .loona-logo { justify-self: center; }
+.loona-company-card .loona-logo[src*="dr.svg"] { width: 100px; height: 60px; max-width: 100px; max-height: 60px; padding: 0; object-fit: contain; }
+.loona-company-card .loona-logo[src*="rxdynamic.svg"] { width: 100px; height: 60px; max-width: 100px; max-height: 60px; padding: 0; object-fit: contain; }
+.loona-empty { padding: 20px; color: #9298ab; text-align: center; }
+.loona-load-more { display:flex; width:100%; margin-top:12px; }
+.loona-report-toolbar { display: flex; max-width: 440px; align-items: flex-end; gap: 10px; margin: 0 0 14px auto; }
+.loona-report-toolbar > * { flex: 1; }
+.loona-report-total { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; padding: 17px; border: 1px solid rgb(169 148 255 / 20%); border-radius: 14px; background: linear-gradient(120deg,rgb(143 121 244 / 16%),rgb(21 24 37 / 85%) 65%); }
+.loona-report-total div { display: grid; grid-template-columns:auto auto; align-items:baseline; gap:4px 8px; }
+.loona-report-total div span { grid-column: 1 / -1; color: #c8c2eb; font-size: 12px; font-weight: 650; }
+.loona-report-total div strong { color:#f2efff; font-size:34px; line-height:1.1; }
+.loona-report-total div small,.loona-report-total p { color:#9298ab; font-size:12px; }
+.loona-report-total p { margin:0; text-align:right; line-height:1.8; }
+.loona-report-total p b { color:#e8e4fa; font-size:15px; }
+.loona-report-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px; margin:12px 0; }
+.loona-report-stats article { display:grid; min-width:0; gap:7px; padding:13px; border:1px solid var(--line); border-radius:11px; background:linear-gradient(145deg,rgb(28 31 46 / 78%),rgb(17 19 30 / 82%)); }
+.loona-report-stats span,.loona-report-stats small { color:#a0a5b6; font-size:11px; }
+.loona-report-stats strong { color:#beaaff; font-size:25px; }
+.loona-chart { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); align-items:end; gap:8px; min-height:140px; }
+.loona-chart > div { display:grid; height:130px; grid-template-rows:auto 1fr auto; justify-items:center; gap:5px; }
+.loona-chart span,.loona-chart small { color:#a0a5b6; font-size:9px; }
+.loona-chart i { width:min(100%,22px); align-self:end; border-radius:6px 6px 2px 2px; background:linear-gradient(180deg,#b6a4ff,#765be7); }
+.loona-platform-table { display:grid; }
+.loona-platform-table article { display:grid; grid-template-columns:minmax(125px,1fr) 64px repeat(4,minmax(60px,1fr)); align-items:center; gap:8px; min-height:54px; border-top:1px solid var(--line); font-size:12px; }
+.loona-platform-table article.is-corporate { grid-template-columns:minmax(125px,1fr) 64px repeat(3,minmax(60px,1fr)); }
+.loona-platform-metrics { display:contents; }
+.loona-platform-metrics > span { display:grid; gap:3px; color:#a0a5b6; }
+.loona-platform-metrics > span small { color:#9298ab; font-size:10px; }
+.loona-platform-metrics > span strong { color:#eeedf7; font-size:13px; font-weight:650; }
+.loona-platform-table article > .loona-platform-all-time { color:#f1efff; font-size:16px; }
+.loona-platform-table article > .loona-logo { width:90px; height:42px; max-width:90px; max-height:42px; box-sizing:border-box; justify-self:start; padding:0; object-fit:contain; }
+.loona-platform-table article > .loona-logo { filter:none; background:transparent; }
+.loona-modal-backdrop { position:fixed; inset:0; z-index:1100; display:grid; place-items:center; padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom)); background:rgb(4 5 10 / 80%); backdrop-filter:blur(8px); }
+.loona-modal { display:flex; width:min(760px,100%); max-height:min(90dvh,900px); min-height:0; flex-direction:column; overflow:hidden; border:1px solid var(--line); border-radius:16px; background:linear-gradient(145deg,#191c2a,#10121d); box-shadow:0 24px 70px rgb(0 0 0 / 45%); }
+.loona-modal > header { position:relative; z-index:1; display:flex; min-height:60px; flex:0 0 auto; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); background:#171a27; }
+.loona-modal > header h2 { margin:0; font-size:18px; }
+.loona-modal-body { min-height:0; overflow:auto; padding:16px; overscroll-behavior:contain; }
+.loona-modal-body > h3 { margin:18px 0 8px; color:#d9d6ee; font-size:14px; }
+.loona-detail-product { display:flex; align-items:center; gap:12px; margin-bottom:12px; padding:10px; border:1px solid var(--line); border-radius:11px; }
+.loona-detail-product img { width:60px; height:60px; object-fit:contain; border-radius:10px; background:rgb(255 255 255 / 5%); }
+.loona-detail-product > div { display:grid; gap:7px; }
+.loona-detail-product .loona-logo { width:100px; height:34px; max-width:100px; max-height:34px; box-sizing:border-box; padding:4px 7px; border-radius:7px; object-fit:contain; }
+.loona-detail-product .loona-logo { background:transparent; }
+.loona-detail-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 14px; }
+.loona-detail-grid > div { display:grid; min-width:0; gap:4px; padding:11px 0; border-bottom:1px solid var(--line); }
+.loona-detail-grid > div > span { display:flex; min-width:0; align-items:center; gap:7px; }
+.loona-copy-button { display:grid; width:25px; height:25px; flex:0 0 25px; place-items:center; border:1px solid var(--line); border-radius:7px; color:#c8c2eb; background:rgb(255 255 255 / 4%); cursor:pointer; }
+.loona-detail-grid small { color:#9298ab; font-size:11px; }
+.loona-detail-grid strong { overflow-wrap:anywhere; font-size:13px; font-weight:550; }
+.loona-detail-fault { grid-column:1 / -1; }
+.loona-detail-fault p { margin:4px 0; color:#9298ab; font-size:11px; }
+.loona-operation-heading { margin:4px 0 0; }
+.loona-operation-heading h4 { margin:0; color:#c8c2eb; font-size:12px; }
+.loona-operation-row { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) 34px; align-items:end; gap:8px; }
+.loona-visit { display:grid; gap:6px; margin-top:8px; padding:12px; border:1px solid var(--line); border-radius:10px; }
+.loona-visit span,.loona-visit p { margin:0; color:#9298ab; font-size:12px; }
+.loona-modal-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
+
+@media (max-width: 1000px) { .loona-platform-summary { grid-template-columns: repeat(4,minmax(0,1fr)); } }
+@media (min-width: 681px) and (max-width: 1199px) { .loona-home-cards { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@media (min-width: 1200px) { .loona-home-cards { grid-template-columns: repeat(5,minmax(0,1fr)); } }
+@media (max-width: 680px) {
+  .loona-home-header { padding-bottom:10px; }
+  .loona-home-header img { height:46px; }
+  .loona-home-header span { font-size:10px; }
+  .loona-home-cards { grid-template-columns: repeat(2,minmax(0,1fr)); gap:8px; }
+  .loona-home-card { min-height:112px; grid-template-rows:32px auto auto; gap:6px; padding:12px; border-radius:12px; }
+  .loona-home-icon { width:32px; height:32px; border-radius:9px; }
+  .loona-home-icon svg { width:17px; height:17px; }
+  .loona-home-card strong { font-size:12px; }
+  .loona-home-card small { font-size:10px; }
+  .loona-activity,.loona-panel { margin-top:10px; padding:12px; }
+  .loona-section-heading { align-items:flex-start; }
+  .loona-activity-list article { grid-template-columns:85px minmax(90px,1fr); gap:5px 8px; padding:8px 0; font-size:10px; }
+  .loona-activity-list strong,.loona-activity-list small { grid-column:2; }
+  .loona-activity-list small { grid-row:2; }
+  .loona-form-grid { grid-template-columns:1fr; gap:10px; }
+  .loona-operation-row { grid-template-columns:1fr 1fr 34px; }
+  .loona-operation-row .loona-field:first-child { grid-column:1 / -1; }
+  .loona-fault-card { padding:11px; }
+  .loona-fault-editor > .loona-section-heading { flex-direction:column; align-items:stretch; }
+  .loona-list-heading { align-items:stretch; flex-direction:column; gap:10px; }
+  .loona-list-heading > div:first-child { align-items:flex-start; flex-direction:column; gap:6px; }
+  .loona-list-heading h1 { font-size:21px; }
+  .loona-count { max-width:100%; }
+  .loona-export-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+  .loona-export-actions .loona-button { min-height:48px; padding:7px 6px; font-size:10px; line-height:1.2; }
+  .loona-export-actions .loona-button svg { display:none; }
+  .loona-platform-summary { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+  .loona-platform-summary article { min-height:58px; padding:8px; }
+  .loona-platform-summary article .loona-logo { max-width:min(100%,78px); max-height:24px; }
+  .loona-platform-summary article strong { font-size:17px; }
+  .loona-filters { grid-template-columns:1fr; }
+  .loona-record-grid { grid-template-columns:1fr; gap:8px; }
+  .loona-record-card { min-height:136px; gap:6px; padding:12px 86px 48px 12px; }
+  .loona-record-card > .loona-record-serial { font-size:11px; letter-spacing:-.15px; }
+  .loona-record-card > .loona-record-product { top:10px; right:10px; width:56px; height:56px; }
+  .loona-record-card > .loona-logo { top:72px; right:10px; width:72px; height:24px; max-width:72px; max-height:24px; }
+  .loona-record-card > .loona-platform-text { top:72px; right:10px; width:72px; max-width:72px; }
+  .loona-call-button { right:10px; bottom:9px; min-width:44px; min-height:30px; }
+  .loona-company-card { grid-template-columns:minmax(0,1fr) 96px; }
+  .loona-company-card .loona-logo[src*="dr.svg"] { width:88px; height:54px; max-width:88px; max-height:54px; }
+  .loona-company-card .loona-logo[src*="rxdynamic.svg"] { width:88px; height:54px; max-width:88px; max-height:54px; }
+  .loona-report-toolbar { max-width:none; margin-left:0; }
+  .loona-service-toolbar { margin:-6px 0 10px; }
+  .loona-service-toolbar .loona-button { width:100%; min-height:42px; }
+  .loona-report-toolbar .loona-button { min-height:42px; padding:7px; font-size:10px; }
+  .loona-report-total { align-items:center; gap:8px; padding:12px; }
+  .loona-report-total div { min-width:0; gap:3px 6px; }
+  .loona-report-total div span { font-size:11px; line-height:1.3; }
+  .loona-report-total div strong { font-size:26px; }
+  .loona-report-total p { flex:0 0 auto; white-space:nowrap; font-size:10px; line-height:1.65; }
+  .loona-report-total p b { font-size:13px; }
+  .loona-report-stats { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+  .loona-report-stats article { padding:10px; }
+  .loona-report-stats strong { font-size:21px; }
+  .loona-chart { grid-template-columns:repeat(3,minmax(0,1fr)); align-items:stretch; gap:7px; min-height:0; }
+  .loona-chart > div { box-sizing:border-box; height:76px; grid-template-rows:auto minmax(20px,1fr) auto; gap:3px; padding:5px 4px; border:1px solid rgb(255 255 255 / 6%); border-radius:7px; background:rgb(255 255 255 / 2%); }
+  .loona-chart span,.loona-chart small { font-size:9px; line-height:1.1; }
+  .loona-chart i { width:min(100%,18px); min-height:3px; }
+  .loona-platform-table article,.loona-platform-table article.is-corporate { grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px 8px; min-height:0; padding:7px 0; }
+  .loona-platform-table article > .loona-logo { grid-column:1; grid-row:1; width:90px; height:40px; max-width:90px; max-height:40px; }
+  .loona-platform-table article > .loona-platform-all-time { grid-column:2; grid-row:1; align-self:center; padding:0 5px; font-size:16px; }
+  .loona-platform-metrics { display:grid; grid-column:1 / -1; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
+  .loona-platform-table article.is-corporate .loona-platform-metrics { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .loona-platform-table article > .loona-platform-metrics > span { display:flex; min-width:0; min-height:27px; align-items:center; justify-content:space-between; gap:5px; padding:3px 6px; border-top:1px solid rgb(255 255 255 / 7%); border-radius:5px; background:rgb(255 255 255 / 2%); }
+  .loona-platform-metrics > span small { font-size:9px; }
+  .loona-platform-metrics > span strong { font-size:12px; }
+  .loona-detail-grid { grid-template-columns:1fr; }
+  .loona-modal { max-height:calc(100dvh - 28px); border-radius:13px; }
+  .loona-modal-body { padding:12px; }
+  .loona-modal-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
 .category-report-row > div:first-child { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .category-report-row strong { color: #e1e1ed; font-size: 11px; }
 .category-report-row span { color: #858ca0; font-size: 9px; }
@@ -554,7 +822,19 @@ h1, h2 { font-family: var(--font-heading); }
 .movement-action-card.bulk .movement-action-icon { color: #b6a7ff; background: rgb(144 119 244 / 13%); border-color: rgb(181 165 255 / 15%); }
 .movement-action-card strong { color: #eeedf7; font: 650 10px var(--font-heading); white-space: nowrap; }
 .movement-page-panel .catalog-heading { justify-content: space-between; }
-.movement-table { min-width: 760px; }
+.movement-table { min-width: 760px; border-collapse: separate; border-spacing: 0 7px; }
+.movement-table tbody tr.movement-history-row.in { background: linear-gradient(100deg, rgb(29 44 43 / 58%), rgb(16 22 30 / 44%)); }
+.movement-table tbody tr.movement-history-row.out { background: linear-gradient(100deg, rgb(48 34 41 / 60%), rgb(24 19 29 / 46%)); }
+.movement-table tbody tr.movement-history-row.in td,
+.movement-table tbody tr.movement-history-row.out td { border-top: 1px solid; border-bottom: 1px solid; }
+.movement-table tbody tr.movement-history-row.in td { border-color: rgb(111 226 164 / 38%); }
+.movement-table tbody tr.movement-history-row.out td { border-color: rgb(243 137 128 / 42%); }
+.movement-table tbody tr.movement-history-row td:first-child { border-left: 1px solid; border-radius: 9px 0 0 9px; }
+.movement-table tbody tr.movement-history-row.in td:first-child { border-left-color: rgb(111 226 164 / 38%); }
+.movement-table tbody tr.movement-history-row.out td:first-child { border-left-color: rgb(243 137 128 / 42%); }
+.movement-table tbody tr.movement-history-row td:last-child { border-right: 1px solid; border-radius: 0 9px 9px 0; }
+.movement-table tbody tr.movement-history-row.in td:last-child { border-right-color: rgb(111 226 164 / 38%); }
+.movement-table tbody tr.movement-history-row.out td:last-child { border-right-color: rgb(243 137 128 / 42%); }
 .product-thumbnail { position: relative; display: grid; flex: 0 0 auto; overflow: hidden; background: linear-gradient(145deg, #fff, #e9ebf1); border: 1px solid rgb(255 255 255 / 9%); border-radius: 7px; place-items: center; }
 .product-thumbnail-fallback { position: absolute; inset: 0; display: grid; color: #858ca0; place-items: center; }
 .product-thumbnail img { position: absolute; inset: 0; width: 100%; height: 100%; padding: 2px; background: #f6f6f8; object-fit: contain; }
@@ -719,4 +999,28 @@ h1, h2 { font-family: var(--font-heading); }
   .movement-table tbody tr.movement-history-row td:nth-child(6) { display: flex; grid-area: actions; justify-content: flex-end; padding: 4px 0 0 !important; border-top: 1px solid rgb(255 255 255 / 7%); }
   .movement-table .movement-product-cell { gap: 10px; }
   .movement-table .movement-product-cell strong { font-size: 13px; line-height: 1.4; }
+}
+
+
+/* Combined Loona service report */
+.loona-service-report > .loona-muted { margin: 5px 0 12px; font-size: 12px; line-height: 1.5; }
+.loona-service-matrix { display: grid; min-width: 0; }
+.loona-service-matrix-head, .loona-service-matrix-row { display: grid; grid-template-columns: minmax(0,1fr) 72px 72px 72px; align-items: center; gap: 10px; }
+.loona-service-matrix-head { padding: 0 8px 8px; color: #999fb2; font-size: 11px; }
+.loona-service-matrix-row { min-height: 42px; padding: 7px 8px; border-top: 1px solid var(--line); }
+.loona-service-matrix-row span { min-width: 0; color: #c7cad7; font-size: 13px; line-height: 1.3; }
+.loona-service-matrix-head strong, .loona-service-matrix-row strong { text-align: right; }
+.loona-service-matrix-row strong { color: #c1aaff; font-size: 16px; }
+.loona-service-matrix-row:has(.loona-pending-link) > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.loona-pending-link { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 28px; height: 28px; margin: 0; padding: 0; border: 1px solid rgb(172 148 255 / 28%); border-radius: 7px; color: #d1c3ff; background: rgb(145 119 247 / 12%); cursor: pointer; }
+.loona-pending-link:hover { border-color: rgb(172 148 255 / 58%); background: rgb(145 119 247 / 20%); }
+@media (max-width: 680px) {
+  .loona-service-report { padding: 13px; }
+  .loona-service-report > .loona-muted { margin: 4px 0 9px; font-size: 10px; }
+  .loona-service-matrix-head, .loona-service-matrix-row { grid-template-columns: minmax(0,1fr) 48px 48px 48px; gap: 6px; }
+  .loona-service-matrix-head { padding: 0 5px 7px; font-size: 10px; }
+  .loona-service-matrix-row { min-height: 38px; padding: 6px 5px; }
+  .loona-service-matrix-row span { font-size: 11px; }
+  .loona-service-matrix-row strong { font-size: 14px; }
+  .loona-pending-link { width: 25px; height: 25px; }
 }

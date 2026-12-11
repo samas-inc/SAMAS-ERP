@@ -1,0 +1,366 @@
+"use client";
+
+import { CalendarDays, Camera, ChevronLeft, Download, ExternalLink, FileText, Plus, Search, Wrench, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { CSSProperties, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { buildLoonaWorkbook } from "@/features/loona/xlsx";
+
+type Page = "home" | "create" | "search" | "all" | "service" | "report";
+type ServiceSource = "all" | "bizden" | "harici";
+type ServiceOperation = { islem: string; parca: string; test: string };
+type Fault = { id: string; bildirim: string; gecmis: boolean; serviseGelis: string; tekrarGonderim: string; tur: string; sebep: string; durum: string; islemler: ServiceOperation[]; servis: Record<string, string> };
+type Service = { urun?: string; siparisDurumu?: string; formTarihi?: string; serviseGelis?: string; tekrarGonderim?: string; sure?: string; onarim?: string; cihaz?: string; garanti?: string; ucret?: string; yetkili?: string; arizalar?: Fault[] };
+type Visit = { id: string; version: string; createdAt: string; data: { customer: Record<string, string>; servis: Service } };
+type Device = { adSoyad: string; firmaAdi: string; telefon: string; adres: string; seriNo: string; platform: string; email: string; siparisTarihi: string; gonderimTarihi: string; bildirilenArizalar: string; yapilanIslemler: string; siparisNo: string; servis: Service; kayitId: string; olusturma: string; surum: string; satir: number; basvurular: Visit[] };
+type CompanyGroup = { firmaGrubu: true; firmaKey: string; adSoyad: string; adet: number; servisAdet: number; iptalAdet: number };
+type ListedRecord = Device | CompanyGroup;
+type RecordResult = { total: number; cardTotal: number; platformCounts: { label: string; count: number }[]; rows: ListedRecord[]; nextOffset: number | null };
+type Activity = { id: string; activity_type: string; customer_name: string; serial_number: string; platform_label: string; occurred_at: string };
+type Report = { today: string; selectedYear: number | null; availableYears: number[]; updated: string; totals: { day: number; week: number; month: number; year: number }; platforms: { name: string; day: number; week: number; month: number; year: number; allTime: number }[]; trend: { key: string; count: number }[]; allTime: number; lifetimeTotal: number; records: { total: number; active: number }; service: { devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number }; externalService: { records: number; devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number } };
+type Draft = { adSoyad: string; telefon: string; adres: string; seriNo: string; platform: string; firmaAdi: string; email: string; siparisNo: string; siparisTarihi: string; gonderimTarihi: string; bildirilenArizalar: string; yapilanIslemler: string; servis: Service };
+type OcrWorker = { recognize(input: File): Promise<{ data: { text: string } }>; terminate(): Promise<void> };
+type OcrWindow = Window & { Tesseract?: { createWorker(language: string, oem: number, options?: { logger?: (event: { status?: string; progress?: number }) => void }): Promise<OcrWorker> } };
+let ocrLibrary: Promise<NonNullable<OcrWindow["Tesseract"]>> | null = null;
+
+const platforms = ["Shopify", "ikas", "Trendyol", "Hepsiburada", "Kurumsal"];
+const monthNames = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+const logoByPlatform: Record<string, string> = { shopify: "/platform-logos/shopify.svg?v=2", ikas: "/platform-logos/ikas.svg?v=2", trendyol: "/platform-logos/trendyol.svg?v=2", hepsiburada: "/platform-logos/hepsiburada.svg", "d&r": "/platform-logos/dr.svg", rxdynamic: "/platform-logos/rxdynamic.svg" };
+const blankService = (): Service => ({ urun: "Loona Petbot", formTarihi: "", serviseGelis: "", tekrarGonderim: "", sure: "", onarim: "", cihaz: "", garanti: "", ucret: "", yetkili: "", siparisDurumu: "Aktif", arizalar: [] });
+const blankDraft = (): Draft => ({ adSoyad: "", telefon: "", adres: "", seriNo: "", platform: "", firmaAdi: "", email: "", siparisNo: "", siparisTarihi: "", gonderimTarihi: "", bildirilenArizalar: "", yapilanIslemler: "", servis: blankService() });
+const isoToday = () => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`; };
+const formatDate = (value?: string) => { if (!value) return "Belirtilmemiş"; const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value); return match ? `${match[3]}.${match[2]}.${match[1]}` : value; };
+const formatDateInput = (value: string) => { if (!value) return ""; const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value); return match ? `${match[3]}/${match[2]}/${match[1]}` : value; };
+const parseDateInput = (value: string) => { const match = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(value.trim()); if (!match) return ""; const day = Number(match[1]), month = Number(match[2]), year = Number(match[3]), date = new Date(year, month - 1, day); return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}` : ""; };
+const normalizeCompany = (value: string) => value.normalize("NFKD").replace(/[^a-z0-9]/gi, "").toLocaleLowerCase("en-US");
+const escapeHtml = (value: unknown) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+const hasService = (record: Device) => Boolean(record.bildirilenArizalar || record.yapilanIslemler || record.servis?.arizalar?.length || record.basvurular?.length || Object.entries(record.servis || {}).some(([key, value]) => key !== "urun" && key !== "siparisDurumu" && key !== "arizalar" && Boolean(value)));
+const rpc = async <T,>(method: string, ...args: unknown[]): Promise<T> => { const response = await fetch("/api/loona/rpc", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ method, args }) }); const data = await response.json() as { result?: T; error?: string }; if (!response.ok) throw new Error(data.error || "İşlem tamamlanamadı."); return data.result as T; };
+
+function Logo({ name, className = "" }: { name: string; className?: string }) {
+  const [failed, setFailed] = useState(false);
+  const key = normalizeCompany(name), src = key === "dr" ? logoByPlatform["d&r"] : key === "rxdynamic" ? logoByPlatform.rxdynamic : logoByPlatform[key];
+  useEffect(() => setFailed(false), [src]);
+  return src && !failed ? <img className={`loona-logo ${className}`} src={src} alt={name} onError={() => setFailed(true)} /> : <span className="loona-platform-text">{name || "Belirtilmemiş"}</span>;
+}
+
+function DateField({ label, value, onChange, required = false }: { label: string; value: string; onChange(value: string): void; required?: boolean }) {
+  const [display, setDisplay] = useState(formatDateInput(value));
+  const dateInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => setDisplay(formatDateInput(value)), [value]);
+  const openPicker = () => {
+    const input = dateInputRef.current;
+    if (!input) return;
+    try { if ("showPicker" in input && typeof input.showPicker === "function") input.showPicker(); else { input.focus(); input.click(); } }
+    catch { input.focus(); input.click(); }
+  };
+  return <label className="loona-field">{label}<span className="loona-date-input"><input inputMode="numeric" placeholder="GG/AA/YYYY" value={display} required={required} onChange={(event) => { const next = event.target.value; setDisplay(next); onChange(parseDateInput(next)); }} /><span className="loona-native-date-wrap"><button type="button" aria-label={`${label}, takvimi aç`} title="Takvimden seç" onClick={openPicker}><CalendarDays size={17} /></button><input ref={dateInputRef} aria-label={`${label}, takvimden seç`} tabIndex={-1} type="date" value={value} onChange={(event) => { onChange(event.target.value); setDisplay(formatDateInput(event.target.value)); }} /></span></span></label>;
+}
+
+type SelectOption = { value: string; label: string };
+function LoonaSelect({ value, onChange, options, ariaLabel }: { value: string; onChange(value: string): void; options: SelectOption[]; ariaLabel: string }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(Math.max(0, options.findIndex((option) => option.value === value)));
+  const [opensUp, setOpensUp] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
+  const close = () => setOpen(false);
+  const show = (index = selectedIndex) => {
+    setActive(index);
+    const bounds = triggerRef.current?.getBoundingClientRect();
+    if (bounds) {
+      const below = window.innerHeight - bounds.bottom - 16;
+      const above = bounds.top - 16;
+      const expandUp = below < 210 && above > below;
+      const maxHeight = Math.max(100, Math.min(260, (expandUp ? above : below) - 12));
+      setOpensUp(expandUp);
+      setMenuStyle({ position: "fixed", left: bounds.left, width: bounds.width, maxHeight, ...(expandUp ? { top: "auto", bottom: window.innerHeight - bounds.top + 6 } : { top: bounds.bottom + 6, bottom: "auto" }) });
+    }
+    setOpen(true);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => { if (!rootRef.current?.contains(event.target as Node) && !menuRef.current?.contains(event.target as Node)) close(); };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); close(); triggerRef.current?.focus(); } };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => { document.removeEventListener("pointerdown", onPointerDown); document.removeEventListener("keydown", onKeyDown); };
+  }, [open]);
+  useEffect(() => { if (open) optionRefs.current[active]?.focus(); }, [open, active]);
+  const moveActive = (index: number) => setActive((index + options.length) % options.length);
+  return <div className={`loona-select${open ? " is-open" : ""}${opensUp ? " opens-up" : ""}`} ref={rootRef}>
+    <button ref={triggerRef} className="loona-select-trigger" type="button" aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={open} onClick={() => open ? close() : show()} onKeyDown={(event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); if (!open) show(event.key === "ArrowDown" ? selectedIndex : Math.max(0, selectedIndex - 1)); else moveActive(active + (event.key === "ArrowDown" ? 1 : -1)); }
+      else if ((event.key === "Enter" || event.key === " ") && !open) { event.preventDefault(); show(); }
+    }}><span>{options.find((option) => option.value === value)?.label || options[0]?.label || "Seçin"}</span><ChevronLeft size={16} className="loona-select-chevron" /></button>
+    {open && typeof document !== "undefined" && createPortal(<div ref={menuRef} className="loona-select-menu" style={menuStyle} role="listbox" aria-label={ariaLabel}>{options.map((option, index) => <button key={`${option.value}-${index}`} ref={(element) => { optionRefs.current[index] = element; }} type="button" role="option" aria-selected={option.value === value} className={`loona-select-option${index === active ? " is-active" : ""}`} onClick={() => { onChange(option.value); close(); triggerRef.current?.focus(); }} onKeyDown={(event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); moveActive(active + (event.key === "ArrowDown" ? 1 : -1)); }
+      else if (event.key === "Home" || event.key === "End") { event.preventDefault(); moveActive(event.key === "Home" ? 0 : options.length - 1); }
+      else if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onChange(option.value); close(); triggerRef.current?.focus(); }
+      else if (event.key === "Escape") { event.preventDefault(); close(); triggerRef.current?.focus(); }
+    }}>{option.label}{option.value === value && <span aria-hidden="true">✓</span>}</button>)}</div>, document.body)}
+  </div>;
+}
+
+function SerialField({ label = "Seri Nu (S/N)", value, onChange }: { label?: string; value: string; onChange(value: string): void }) {
+  const [scanStatus, setScanStatus] = useState("");
+  const [fileElement, setFileElement] = useState<HTMLInputElement | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [cameraError, setCameraError] = useState("");
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!cameraStream || !video) return;
+    video.srcObject = cameraStream;
+    void video.play().catch(() => setCameraError("Kamera önizlemesi başlatılamadı."));
+    return () => { cameraStream.getTracks().forEach((track) => track.stop()); video.srcObject = null; };
+  }, [cameraStream]);
+  const readPhoto = async (file?: File) => {
+    if (!file) return;
+    setScanStatus("Fotoğraf okunuyor…");
+    try {
+      const win = window as OcrWindow;
+      if (!win.Tesseract) {
+        ocrLibrary ??= new Promise((resolve, reject) => { const script = document.createElement("script"); script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"; script.async = true; script.onload = () => win.Tesseract ? resolve(win.Tesseract) : reject(new Error("OCR kütüphanesi yüklenemedi.")); script.onerror = () => reject(new Error("OCR kütüphanesi yüklenemedi.")); document.head.appendChild(script); });
+        await ocrLibrary;
+      }
+      const worker = await win.Tesseract!.createWorker("eng", 1, { logger: (event) => { if (event.status) setScanStatus(event.status === "recognizing text" ? `Metin okunuyor · %${Math.round((event.progress || 0) * 100)}` : "OCR hazırlanıyor…"); } });
+      try { const result = await worker.recognize(file); const matches = [...result.data.text.toUpperCase().replace(/[\s]/g, "").matchAll(/M0*04[\/|\\]KY[A-Z0-9]{12}/g)].map(([match]) => match.replace(/[|\\]/g, "/").replace(/^M0+4/, "M004")); const serial = [...new Set(matches)]; if (serial.length !== 1) throw new Error(serial.length ? "Fotoğrafta birden fazla seri numarası bulundu." : "Seri numarası net okunamadı. Fotoğrafı yakınlaştırıp yeniden deneyin."); onChange(serial[0]); setScanStatus("Seri numarası okundu."); }
+      finally { await worker.terminate(); }
+    } catch (cause) { setScanStatus(cause instanceof Error ? cause.message : "Seri numarası okunamadı."); }
+    if (fileElement) fileElement.value = "";
+  };
+  const openCamera = async () => {
+    setCameraError("");
+    if (!navigator.mediaDevices?.getUserMedia) { setCameraError("Canlı kamera bu tarayıcıda kullanılamıyor. Fotoğraf yükleyebilirsiniz."); setCameraOpen(true); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+      setCameraStream(stream);
+      setCameraOpen(true);
+    } catch (cause) {
+      const name = cause instanceof DOMException ? cause.name : "";
+      setCameraError(name === "NotAllowedError" || name === "SecurityError" ? "Kamera izni verilmedi. Tarayıcı ayarlarından kamera iznini açın." : name === "NotFoundError" ? "Bu cihazda kullanılabilir kamera bulunamadı." : "Kamera açılamadı. Fotoğraf yükleyerek devam edebilirsiniz.");
+      setCameraOpen(true);
+    }
+  };
+  const captureFrame = () => {
+    const video = videoRef.current, canvas = canvasRef.current;
+    if (!video || !canvas || !video.videoWidth || !video.videoHeight) { setCameraError("Kamera görüntüsü hazır değil; bir saniye sonra yeniden deneyin."); return; }
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    const context = canvas.getContext("2d");
+    if (!context) { setCameraError("Kamera görüntüsü işlenemedi."); return; }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob((blob) => {
+      setCameraStream(null); setCameraOpen(false);
+      if (blob) void readPhoto(new File([blob], "seri-numarasi-kamera.jpg", { type: "image/jpeg" }));
+      else setScanStatus("Kamera fotoğrafı alınamadı.");
+    }, "image/jpeg", 0.94);
+  };
+  const closeCamera = () => { setCameraOpen(false); setCameraStream(null); };
+  return <>
+    <label className="loona-field">{label}<span className="loona-serial-input"><input value={value} autoComplete="off" onChange={(event) => onChange(event.target.value)} /><button type="button" className="loona-icon-button" aria-label="Canlı kamerayı aç" title="Canlı kamerayla seri numarasını tara" onClick={() => void openCamera()}><Camera size={18} /></button><input ref={setFileElement} className="loona-file-capture" type="file" accept="image/*" capture="environment" onChange={(event) => void readPhoto(event.target.files?.[0])} /></span>{scanStatus && <small className="loona-muted" role="status">{scanStatus}</small>}</label>
+    {cameraOpen && createPortal(<div className="loona-camera-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCamera(); }}><section className="loona-camera-dialog" role="dialog" aria-modal="true" aria-labelledby="loona-camera-title" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeCamera(); } }}><header><h2 id="loona-camera-title">Seri numarasını tara</h2><button className="loona-icon-button" type="button" aria-label="Kamerayı kapat" autoFocus onClick={closeCamera}><X size={18} /></button></header>{cameraStream ? <div className="loona-camera-preview"><video ref={videoRef} autoPlay muted playsInline /><canvas ref={canvasRef} hidden /><p>Seri numarasını çerçevenin ortasına getirip fotoğrafını çekin.</p></div> : <div className="loona-camera-unavailable"><Camera size={30} /><p>{cameraError || "Kamera başlatılıyor…"}</p></div>}<footer><button type="button" className="loona-button loona-button-secondary" onClick={() => { closeCamera(); fileElement?.click(); }}>Fotoğraf yükle</button>{cameraStream && <button type="button" className="loona-button loona-button-primary" onClick={captureFrame}><Camera size={17} /> Fotoğrafı çek ve oku</button>}</footer></section></div>, document.body)}
+  </>;
+}
+
+function FaultEditor({ value, onChange }: { value: Fault[]; onChange(value: Fault[]): void }) {
+  const addFault = () => onChange([...value, { id: crypto.randomUUID(), bildirim: "", gecmis: false, serviseGelis: "", tekrarGonderim: "", tur: "", sebep: "", durum: "Devam ediyor", islemler: [], servis: { formTarihi: isoToday(), serviseGelis: "", tekrarGonderim: "", sure: "", onarim: "", cihaz: "", garanti: "", ucret: "", yetkili: "" } }]);
+  const update = (index: number, patch: Partial<Fault>) => onChange(value.map((fault, i) => i === index ? { ...fault, ...patch } : fault));
+  const updateOperation = (faultIndex: number, operationIndex: number, key: keyof ServiceOperation, fieldValue: string) => onChange(value.map((fault, i) => i === faultIndex ? { ...fault, islemler: (fault.islemler || []).map((operation, oi) => oi === operationIndex ? { ...operation, [key]: fieldValue } : operation) } : fault));
+  const fields: [keyof Fault["servis"], string][] = [["formTarihi", "Form tarihi"], ["serviseGelis", "Teknik servise geliş"], ["tekrarGonderim", "Müşteriye yeniden gönderim"], ["sure", "Arıza işlem süresi (gün)"], ["onarim", "Onarım durumu"], ["cihaz", "Cihaz durumu"], ["garanti", "Garanti türü"], ["ucret", "Ücret (TL)"], ["yetkili", "Teknik servis yetkilisi"]];
+  return <section className="loona-fault-editor"><div className="loona-section-heading"><div><h3>Teknik servis · Arıza takibi</h3><p>Her arızanın servis bilgileri ayrı tutulur.</p></div><button className="loona-button loona-button-secondary" type="button" onClick={addFault}><Plus size={16} /> Yeni arıza ekle</button></div>{value.map((fault, index) => <article className="loona-fault-card" key={fault.id}><div className="loona-fault-card-heading"><strong>Arıza {index + 1}</strong><button type="button" className="loona-icon-button" aria-label="Arızayı kaldır" onClick={() => onChange(value.filter((_, i) => i !== index))}><X size={17} /></button></div><label className="loona-field">Arıza bildirimi<textarea value={fault.bildirim} onChange={(event) => update(index, { bildirim: event.target.value })} required /></label><div className="loona-form-grid"><label className="loona-field">Arıza türü<input value={fault.tur} onChange={(event) => update(index, { tur: event.target.value })} /></label><label className="loona-field">Olası sebep<input value={fault.sebep} onChange={(event) => update(index, { sebep: event.target.value })} /></label><label className="loona-field">Durum<LoonaSelect ariaLabel="Arıza durumu" value={fault.durum} onChange={(durum) => update(index, { durum })} options={[{ value: "Devam ediyor", label: "Devam ediyor" }, { value: "Giderildi", label: "Giderildi" }, { value: "Giderilmedi", label: "Giderilmedi" }]} /></label></div><div className="loona-form-grid">{fields.map(([key, label]) => { return key === "formTarihi" || key === "serviseGelis" || key === "tekrarGonderim" ? <DateField key={key} label={label} value={fault.servis[key] || ""} onChange={(date) => update(index, { servis: { ...fault.servis, [key]: date }, ...(key === "serviseGelis" ? { serviseGelis: date } : {}) })} /> : <Field key={key} label={label} value={fault.servis[key] || ""} onChange={(text) => update(index, { servis: { ...fault.servis, [key]: text } })} />})}</div><div className="loona-section-heading loona-operation-heading"><h4>Yapılan işlemler</h4><button className="loona-button loona-button-secondary" type="button" onClick={() => update(index, { islemler: [...(fault.islemler || []), { islem: "", parca: "", test: "" }] })}><Plus size={15} /> İşlem ekle</button></div>{(fault.islemler || []).map((operation, operationIndex) => <div className="loona-operation-row" key={`${fault.id}-${operationIndex}`}><Field label={`İşlem ${operationIndex + 1}`} value={operation.islem} onChange={(v) => updateOperation(index, operationIndex, "islem", v)} /><Field label="Değiştirilen parça" value={operation.parca} onChange={(v) => updateOperation(index, operationIndex, "parca", v)} /><Field label="Test ve sonuç" value={operation.test} onChange={(v) => updateOperation(index, operationIndex, "test", v)} /><button className="loona-icon-button" type="button" aria-label="İşlemi kaldır" onClick={() => update(index, { islemler: fault.islemler.filter((_, i) => i !== operationIndex) })}><X size={16} /></button></div>)}</article>)}{!value.length && <p className="loona-muted">Bu kayda teknik servis bilgisi eklenmedi.</p>}</section>;
+}
+
+export function LoonaApp() {
+  const [page, setPage] = useState<Page>("home");
+  const [activity, setActivity] = useState<Activity[]>([]);
+  const [activityError, setActivityError] = useState("");
+  const [draft, setDraft] = useState<Draft>(blankDraft);
+  const [bulkSerials, setBulkSerials] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState({ adSoyad: "", telefon: "", email: "", siparisNo: "", seriNo: "" });
+  const [searchResults, setSearchResults] = useState<Device[]>([]);
+  const [searched, setSearched] = useState(false);
+  const [records, setRecords] = useState<ListedRecord[]>([]);
+  const [companyGroup, setCompanyGroup] = useState<CompanyGroup | null>(null);
+  const [companyDevices, setCompanyDevices] = useState<Device[]>([]);
+  const [companyNextOffset, setCompanyNextOffset] = useState<number | null>(null);
+  const [companyServiceFilters, setCompanyServiceFilters] = useState<{ serviceOnly: boolean; pending: boolean; source: Exclude<ServiceSource, "all"> | "" }>({ serviceOnly: false, pending: false, source: "" });
+  const [servicePendingRows, setServicePendingRows] = useState<ListedRecord[]>([]);
+  const [serviceAllRows, setServiceAllRows] = useState<ListedRecord[]>([]);
+  const [servicePendingNextOffset, setServicePendingNextOffset] = useState<number | null>(null);
+  const [serviceAllNextOffset, setServiceAllNextOffset] = useState<number | null>(null);
+  const [servicePendingTotal, setServicePendingTotal] = useState(0);
+  const [serviceAllTotal, setServiceAllTotal] = useState(0);
+  const [serviceSource, setServiceSource] = useState<ServiceSource>("all");
+  const [serviceSourceCounts, setServiceSourceCounts] = useState({ all: 0, bizden: 0, harici: 0 });
+  const [totalRecords, setTotalRecords] = useState(0);
+  const [cardTotal, setCardTotal] = useState(0);
+  const [platformCounts, setPlatformCounts] = useState<RecordResult["platformCounts"]>([]);
+  const [recordQuery, setRecordQuery] = useState("");
+  const [recordPlatform, setRecordPlatform] = useState("");
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [selected, setSelected] = useState<Device | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [serviceVisit, setServiceVisit] = useState(false);
+  const [editingVisit, setEditingVisit] = useState<Visit | null>(null);
+  const [editDraft, setEditDraft] = useState<Draft>(blankDraft);
+  const [visitDraft, setVisitDraft] = useState<Draft>(blankDraft);
+  const [report, setReport] = useState<Report | null>(null);
+  const [reportPeriod, setReportPeriod] = useState<number | "all">(0);
+
+  const refreshActivity = useCallback(async () => { try { setActivity(await rpc<Activity[]>("loonaHareketleriGetir", 8)); setActivityError(""); } catch (cause) { setActivity([]); setActivityError(cause instanceof Error ? cause.message : "Hareketler yüklenemedi."); } }, []);
+  const loadRecords = useCallback(async (offset = 0, replace = true, q = recordQuery, platform = recordPlatform, onlyPending = pendingOnly) => {
+    setBusy(true); setError("");
+    try { const result = await rpc<RecordResult>("tumKayitlariGetir", offset, 30, { q, platform, bekleyenAriza: onlyPending }); setRecords((current) => replace ? result.rows : [...current, ...result.rows]); setTotalRecords(result.total); setCardTotal(result.cardTotal); setPlatformCounts(result.platformCounts || []); setNextOffset(result.nextOffset); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Kayıtlar yüklenemedi."); }
+    finally { setBusy(false); }
+  }, [recordQuery, recordPlatform, pendingOnly]);
+  const loadServiceRecords = useCallback(async (pending: boolean, offset = 0, append = false) => {
+    setBusy(true); setError("");
+    try {
+      const source = pending || serviceSource === "all" ? "" : serviceSource;
+      const result = await rpc<RecordResult>("tumKayitlariGetir", offset, 30, { q: "", platform: "", servisIslemi: true, kaynak: source, bekleyenAriza: pending });
+      if (pending) { setServicePendingRows((current) => append ? [...current, ...result.rows] : result.rows); setServicePendingNextOffset(result.nextOffset); setServicePendingTotal(result.total); }
+      else { setServiceAllRows((current) => append ? [...current, ...result.rows] : result.rows); setServiceAllNextOffset(result.nextOffset); setServiceAllTotal(result.total); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Teknik servis kayıtları yüklenemedi."); }
+    finally { setBusy(false); }
+  }, [serviceSource]);
+  const loadReport = useCallback(async (scope: number | "all" = reportPeriod) => { setBusy(true); setError(""); try { const result = await rpc<Report>("siparisRaporu", scope || undefined); setReport(result); if (scope === 0) setReportPeriod(result.selectedYear ?? "all"); } catch (cause) { setError(cause instanceof Error ? cause.message : "Rapor yüklenemedi."); } finally { setBusy(false); } }, [reportPeriod]);
+
+  useEffect(() => { void refreshActivity(); }, [refreshActivity]);
+  useEffect(() => { if (page === "report") void loadReport(); }, [page, loadReport]);
+  useEffect(() => {
+    if (!window.history.state?.loonaPage && !window.history.state?.loonaModal) {
+      window.history.replaceState({ ...(window.history.state || {}), loonaPage: page }, "", window.location.href);
+    }
+  }, [page]);
+  useEffect(() => {
+    const onPopState = (event: PopStateEvent) => {
+      if (selected || companyGroup) { setSelected(null); setCompanyGroup(null); setEditing(false); setServiceVisit(false); setEditingVisit(null); return; }
+      const next = (event.state as { loonaPage?: Page } | null)?.loonaPage;
+      setPage(next || "home");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [selected, companyGroup]);
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    if (selected || companyGroup) document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (selected || companyGroup) {
+        if (window.history.state?.loonaModal) window.history.back();
+        else { setSelected(null); setCompanyGroup(null); setEditing(false); setServiceVisit(false); setEditingVisit(null); }
+      } else if (page !== "home") {
+        if (window.history.state?.loonaPage) window.history.back();
+        else setPage("home");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => { document.body.style.overflow = previousOverflow; window.removeEventListener("keydown", onKeyDown); };
+  }, [selected, companyGroup, page]);
+
+  const navigate = (next: Page) => { setError(""); setMessage(""); setSearched(false); if (next !== page) window.history.pushState({ ...(window.history.state || {}), loonaPage: next }, "", window.location.href); setPage(next); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const openPendingRecords = () => navigate("service");
+  const closeOverlay = () => { if (window.history.state?.loonaModal) { window.history.back(); return; } setSelected(null); setCompanyGroup(null); setEditing(false); setServiceVisit(false); setEditingVisit(null); };
+  const setField = (key: keyof Draft, value: string) => setDraft((current) => ({ ...current, [key]: value }));
+  const searchRecords = async (event: FormEvent) => { event.preventDefault(); setBusy(true); setError(""); setSearched(true); try { const result = await rpc<Device[]>("kayitSorgula", query); setSearchResults(result); } catch (cause) { setSearchResults([]); setError(cause instanceof Error ? cause.message : "Sorgu tamamlanamadı."); } finally { setBusy(false); } };
+  const submitRecord = async (event: FormEvent) => {
+    event.preventDefault(); setBusy(true); setError(""); setMessage("");
+    const payload = { ...draft, siparisTarihi: parseDateInput(draft.siparisTarihi) || draft.siparisTarihi, gonderimTarihi: parseDateInput(draft.gonderimTarihi) || draft.gonderimTarihi, servis: { ...draft.servis, urun: "Loona Petbot" } };
+    try {
+      if (payload.platform === "Kurumsal" && bulkSerials.trim()) { const result = await rpc<{ saved: string[]; failed: string[] }>("kurumsalTopluKayit", payload, bulkSerials.split(/\r?\n/).map((serial) => serial.trim()).filter(Boolean)); setMessage(`${result.saved.length} cihaz kaydedildi${result.failed.length ? ` · ${result.failed.length} kayıt başarısız` : ""}.`); if (result.failed.length) setError(result.failed.join("\n")); }
+      else { await rpc("kayitEkle", payload); setMessage("Müşteri kaydı oluşturuldu."); }
+      setDraft(blankDraft()); setBulkSerials(""); void refreshActivity();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Kayıt oluşturulamadı."); }
+    finally { setBusy(false); }
+  };
+  const openRecord = (record: Device) => { window.history.pushState({ ...(window.history.state || {}), loonaPage: page, loonaModal: true }, "", window.location.href); setCompanyGroup(null); setSelected(record); setEditing(false); setServiceVisit(false); };
+  const openCompany = async (group: CompanyGroup, serviceFilter?: { serviceOnly: boolean; pending: boolean; source: Exclude<ServiceSource, "all"> | "" }) => { const filters = serviceFilter || { serviceOnly: false, pending: pendingOnly, source: "" }; setBusy(true); setError(""); try { const result = await rpc<{ total: number; rows: Device[]; nextOffset: number | null }>("kurumsalFirmaCihazlari", group.firmaKey, 0, { q: "", servisIslemi: filters.serviceOnly, kaynak: filters.source, bekleyenAriza: filters.pending }); window.history.pushState({ ...(window.history.state || {}), loonaPage: page, loonaModal: true }, "", window.location.href); setCompanyGroup(group); setCompanyDevices(result.rows); setCompanyNextOffset(result.nextOffset); setCompanyServiceFilters(filters); } catch (cause) { setError(cause instanceof Error ? cause.message : "Firma cihazları yüklenemedi."); } finally { setBusy(false); } };
+  const openEdit = () => { if (!selected) return; const service = selected.servis || blankService(); setEditDraft({ adSoyad: selected.adSoyad || "", telefon: selected.telefon || "", adres: selected.adres || "", seriNo: selected.seriNo || "", platform: selected.platform || "", firmaAdi: selected.firmaAdi || "", email: selected.email || "", siparisNo: selected.siparisNo || "", siparisTarihi: selected.siparisTarihi || "", gonderimTarihi: selected.gonderimTarihi || "", bildirilenArizalar: selected.bildirilenArizalar || "", yapilanIslemler: selected.yapilanIslemler || "", servis: { ...blankService(), ...service } }); setEditing(true); };
+  const saveEdit = async (event: FormEvent) => { event.preventDefault(); if (!selected) return; setBusy(true); setError(""); try { await rpc("kayitGuncelle", { ...editDraft, servis: editDraft.servis, kayitId: selected.kayitId, satir: selected.satir, orijinalSurum: selected.surum, orijinalSeriNo: selected.seriNo || "", orijinalAdSoyad: selected.adSoyad || "" }); closeOverlay(); void loadRecords(); void refreshActivity(); setMessage("Kayıt güncellendi."); } catch (cause) { setError(cause instanceof Error ? cause.message : "Kayıt güncellenemedi."); } finally { setBusy(false); } };
+  const saveVisit = async (event: FormEvent) => { event.preventDefault(); if (!selected) return; setBusy(true); setError(""); try { await rpc("basvuruKaydet", { kayitId: selected.kayitId, surum: selected.surum }, { id: editingVisit?.id || "", version: editingVisit?.version || "", customer: { adSoyad: visitDraft.adSoyad, telefon: visitDraft.telefon, email: visitDraft.email, adres: visitDraft.adres, siparisNo: visitDraft.siparisNo, siparisTarihi: visitDraft.siparisTarihi }, servis: visitDraft.servis }); closeOverlay(); void loadRecords(); void refreshActivity(); setMessage(editingVisit ? "Teknik servis başvurusu güncellendi." : "Teknik servis başvurusu kaydedildi."); } catch (cause) { setError(cause instanceof Error ? cause.message : "Başvuru kaydedilemedi."); } finally { setBusy(false); } };
+
+  const downloadExcel = async (method: "servisExcelOlustur" | "tumKayitExcelOlustur" | "teknikServisTekSayfaExcel") => {
+    setBusy(true); setError("");
+    try { const data = await rpc<{ sheets: { name: string; rows: unknown[][] }[] }>(method); if (!data.sheets?.length) throw new Error("İndirilecek veri bulunamadı."); const blob = buildLoonaWorkbook(data.sheets); const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = `${method === "tumKayitExcelOlustur" ? "LOONA_Tum_Kayitlar" : "LOONA_Teknik_Servis"}_${isoToday()}.xlsx`; document.body.appendChild(anchor); anchor.click(); anchor.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30000); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Dışa aktarma başarısız."); }
+    finally { setBusy(false); }
+  };
+  const printRecord = async (record: Device, visitId = "", onlyRecord = false) => {
+    const printWindow = window.open("", "_blank", "width=800,height=900");
+    if (!printWindow) { setError("Yazdırma penceresine izin verin ve yeniden deneyin."); return; }
+    setBusy(true); setError("");
+    try { const result = await rpc<{ record: Device; filename: string }>("servisPdfOlustur", { kayitId: record.kayitId, satir: record.satir, surum: record.surum, basvuruId: visitId, sadeceKayit: onlyRecord }); const printable = result.record; const rows: [string, string][] = [["Ad Soyad", printable.adSoyad], ["Telefon", printable.telefon], ["E-posta", printable.email], ["Adres", printable.adres], ["Seri Nu (S/N)", printable.seriNo], ["Platform", printable.platform === "Kurumsal" ? printable.firmaAdi : printable.platform], ["Sipariş Nu", printable.siparisNo], ["Sipariş tarihi", formatDate(printable.siparisTarihi)], ["Gönderim tarihi", formatDate(printable.gonderimTarihi)], ["Teknik servis", printable.servis?.arizalar?.map((fault) => `${fault.bildirim} — ${fault.durum}${fault.islemler?.length ? ` (${fault.islemler.map((operation) => operation.islem).join(", ")})` : ""}`).join("\n") || "Servis kaydı yok"]]; printWindow.opener = null; printWindow.document.write(`<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>${escapeHtml(result.filename)}</title><style>body{font:14px Arial,sans-serif;color:#171717;margin:40px}h1{font-size:22px}table{width:100%;border-collapse:collapse}td{border-bottom:1px solid #ddd;padding:10px;vertical-align:top}td:first-child{width:30%;font-weight:bold;color:#555;white-space:nowrap}td:last-child{white-space:pre-wrap;overflow-wrap:anywhere}img{width:94px;height:auto;object-fit:contain;float:right}@media print{body{margin:15mm}}</style></head><body><img src="/loona-logo.png" alt="Loona"><h1>${escapeHtml(visitId ? "Teknik Servis Raporu" : onlyRecord ? "Müşteri Kaydı" : "Teknik Servis Kaydı")}</h1><table>${rows.filter(([, value]) => value).map(([label, value]) => `<tr><td>${escapeHtml(label)}</td><td>${escapeHtml(value)}</td></tr>`).join("")}</table><script>window.onload=()=>window.print()<\/script></body></html>`); printWindow.document.close(); }
+    catch (cause) { printWindow.close(); setError(cause instanceof Error ? cause.message : "PDF hazırlanamadı."); }
+    finally { setBusy(false); }
+  };
+
+  const nav = (title: string) => <button className="loona-back" type="button" onClick={() => navigate("home")}><ChevronLeft size={18} /> Ana Menü <span>{title}</span></button>;
+  const recordFilter = useMemo(() => ({ q: recordQuery, platform: recordPlatform, pendingOnly }), [recordQuery, recordPlatform, pendingOnly]);
+  const sortedPlatformCounts = useMemo(() => [...platformCounts].sort((a, b) => {
+    const aUnspecified = a.label.toLocaleLowerCase("tr-TR").startsWith("belirtilmemiş");
+    const bUnspecified = b.label.toLocaleLowerCase("tr-TR").startsWith("belirtilmemiş");
+    return Number(aUnspecified) - Number(bUnspecified) || b.count - a.count || a.label.localeCompare(b.label, "tr");
+  }), [platformCounts]);
+  useEffect(() => { if (page !== "all") return; const timer = window.setTimeout(() => { void loadRecords(0, true, recordFilter.q, recordFilter.platform, recordFilter.pendingOnly); }, 240); return () => window.clearTimeout(timer); }, [recordFilter, page, loadRecords]);
+  useEffect(() => {
+    if (page !== "service") return;
+    let active = true;
+    setBusy(true); setError("");
+    const base = { q: "", platform: "", servisIslemi: true };
+    const selectedFilter = serviceSource === "all" ? base : { ...base, kaynak: serviceSource };
+    Promise.all([
+      rpc<RecordResult>("tumKayitlariGetir", 0, 30, { ...base, bekleyenAriza: true }),
+      rpc<RecordResult>("tumKayitlariGetir", 0, 30, selectedFilter),
+      rpc<RecordResult>("tumKayitlariGetir", 0, 1, { ...base, kaynak: "bizden" }),
+      rpc<RecordResult>("tumKayitlariGetir", 0, 1, { ...base, kaynak: "harici" }),
+      rpc<RecordResult>("tumKayitlariGetir", 0, 1, base),
+    ]).then(([pendingResult, selectedResult, bizdenCount, hariciCount, allCount]) => {
+      if (!active) return;
+      setServicePendingRows(pendingResult.rows); setServicePendingNextOffset(pendingResult.nextOffset); setServicePendingTotal(pendingResult.total);
+      setServiceAllRows(selectedResult.rows); setServiceAllNextOffset(selectedResult.nextOffset); setServiceAllTotal(selectedResult.total);
+      setServiceSourceCounts({ all: allCount.total, bizden: bizdenCount.total, harici: hariciCount.total });
+    }).catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "Teknik servis kayıtları yüklenemedi."); }).finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [page, serviceSource]);
+
+  return <main className="loona-app">
+    {page === "home" && <><header className="loona-home-header"><img src="/loona-logo.png" alt="Loona" /><span>Loona Robot Köpek · Takip</span></header><section className="loona-home-cards" aria-label="Loona işlemleri"><HomeCard icon={<Plus />} title="Yeni Oluştur" detail="Müşteri ve seri numarası kaydet" onClick={() => { setDraft(blankDraft()); navigate("create"); }} /><HomeCard icon={<Search />} title="Sorgula" detail="Mevcut müşteri kayıtlarını sorgula" onClick={() => navigate("search")} /><HomeCard icon={<span className="loona-list-icon">☷</span>} title="Tüm Kayıtlar" detail="Kayıtlı tüm müşterileri görüntüle" onClick={() => navigate("all")} /><HomeCard icon={<Wrench />} title="Teknik Servis" detail="Servis işlemi bulunan kayıtları görüntüle" onClick={() => navigate("service")} /><HomeCard icon={<span className="loona-list-icon">▥</span>} title="Durum Raporu" detail="Loona satış ve gönderim istatistikleri" onClick={() => navigate("report")} /></section><section className="loona-activity"><div className="loona-section-heading"><div><h2>Hareketler</h2><p>Yeni kayıtlar, güncellemeler ve teknik servis başvuruları</p></div></div>{activityError ? <p className="loona-muted">Hareketler şu anda yüklenemiyor.</p> : activity.length ? <div className="loona-activity-list">{activity.map((item) => <article key={item.id}><time>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.occurred_at))}</time><span>{activityLabel(item.activity_type)}</span><strong>{item.customer_name || "İsimsiz kayıt"}</strong><small>{item.serial_number || "Seri numarası belirtilmemiş"}</small></article>)}</div> : <p className="loona-muted">Henüz hareket yok.</p>}</section></>}
+
+    {page === "service" && <>{nav("Teknik servis")}<PageHeading title="Teknik Servis" detail="Servis işlemi bulunan cihazlar. Bekleyen arızalar ilk sırada, tüm servis kayıtları aşağıda listelenir." /><div className="loona-service-toolbar"><button className="loona-button loona-button-success" type="button" disabled={busy} onClick={() => void downloadExcel("teknikServisTekSayfaExcel")}><Download size={16} /> Teknik Servis Excel İndir</button></div><InlineNotice error={error} /><section className="loona-service-list-section"><div className="loona-section-heading"><div><h2>Bekleyen arızalar</h2><p>{servicePendingTotal} kayıt</p></div></div>{servicePendingRows.length ? <RecordGrid rows={servicePendingRows} onOpen={openRecord} onCompany={(group) => void openCompany(group, { serviceOnly: true, pending: true, source: "" })} /> : !busy && <p className="loona-empty">Bekleyen arıza bulunmuyor.</p>}{servicePendingNextOffset !== null && <button className="loona-button loona-button-secondary loona-load-more" type="button" disabled={busy} onClick={() => void loadServiceRecords(true, servicePendingNextOffset, true)}>Daha fazla göster</button>}</section><section className="loona-service-list-section"><div className="loona-section-heading"><div><h2>Teknik servis kayıtları</h2><p>{serviceAllTotal} servis kaydı</p></div></div><div className="loona-service-source-tabs" role="group" aria-label="Servis kaynağı">{([["all", "Tümü", serviceSourceCounts.all], ["bizden", "Bizden", serviceSourceCounts.bizden], ["harici", "Harici", serviceSourceCounts.harici]] as const).map(([source, label, count]) => <button key={source} type="button" className={serviceSource === source ? "is-active" : ""} aria-pressed={serviceSource === source} onClick={() => setServiceSource(source)}><span>{label}</span><strong>{count}</strong></button>)}</div>{serviceAllRows.length ? <RecordGrid rows={serviceAllRows} onOpen={openRecord} onCompany={(group) => void openCompany(group, { serviceOnly: true, pending: false, source: serviceSource === "all" ? "" : serviceSource })} /> : !busy && <p className="loona-empty">Teknik servis işlemi bulunan kayıt yok.</p>}{serviceAllNextOffset !== null && <button className="loona-button loona-button-secondary loona-load-more" type="button" disabled={busy} onClick={() => void loadServiceRecords(false, serviceAllNextOffset, true)}>Daha fazla göster</button>}</section></>}
+
+
+    {page === "report" && <>{nav("Durum raporu")}<PageHeading title="Loona Durum Raporu" detail="Satış ve gönderim performansı, platform dağılımı ve servis durumu." /><div className="loona-report-toolbar"><label className="loona-field">Rapor dönemi<LoonaSelect ariaLabel="Rapor dönemi" value={String(reportPeriod || report?.selectedYear || "all")} onChange={(value) => { const scope = value === "all" ? "all" : Number(value); setReportPeriod(scope); void loadReport(scope); }} options={[{ value: "all", label: "Tüm zamanlar" }, ...(report?.availableYears || []).map((year) => ({ value: String(year), label: String(year) }))]} /></label><button className="loona-button loona-button-success" type="button" disabled={busy} onClick={() => void downloadExcel("tumKayitExcelOlustur")}><Download size={16} /> Tüm zamanlar Excel indir</button></div><InlineNotice error={error} />{report && <><div className="loona-report-total"><div><span>Firma satış / gönderim{report.selectedYear ? ` · ${report.selectedYear}` : " · Tüm zamanlar"}</span><strong>{report.allTime}</strong><small>kayıt</small></div><p><b>{report.records.active}</b> aktif kayıt<br /><b>{report.externalService.records}</b> harici cihaz</p></div><div className="loona-report-stats">{[["Bugün", report.totals.day], ["Bu hafta", report.totals.week], ["Bu ay", report.totals.month], ["Seçilen dönem", report.totals.year]].map(([label, count]) => <article key={String(label)}><span>{label}</span><strong>{count}</strong><small>gönderilen cihaz</small></article>)}</div><section className="loona-panel"><h2>Aylık gönderim dağılımı</h2><div className="loona-chart">{report.trend.map((item) => <div key={item.key} title={`${item.key}: ${item.count}`}><span>{item.count}</span><i style={{ height: `${Math.max(3, item.count / Math.max(1, ...report.trend.map((entry) => entry.count)) * 100)}%` }} /><small>{monthNames[Number(item.key.slice(5)) - 1] || item.key}</small></div>)}</div></section><section className="loona-panel"><h2>Platform performansı</h2><div className="loona-platform-table">{report.platforms.map((item) => <article className={normalizeCompany(item.name) === "dr" || normalizeCompany(item.name) === "rxdynamic" ? "is-corporate" : ""} key={item.name}><Logo name={item.name} /><b className="loona-platform-all-time">{item.allTime}</b><div className="loona-platform-metrics">{normalizeCompany(item.name) !== "dr" && normalizeCompany(item.name) !== "rxdynamic" && <span><small>Bugün</small><strong>{item.day}</strong></span>}<span><small>Bu hafta</small><strong>{item.week}</strong></span><span><small>Bu ay</small><strong>{item.month}</strong></span><span><small>{report.selectedYear || "Yıl"}</small><strong>{item.year}</strong></span></div></article>)}</div></section><section className="loona-panel loona-service-report"><h2>Teknik servis durumu</h2><p className="loona-muted">Harici cihazlar platformu belirtilmemiş, başka yerden alınıp servis için getirilen kayıtlardır. Toplam, bizden alınan ve harici cihaz sayılarını birlikte gösterir.</p><div className="loona-service-matrix"><div className="loona-service-matrix-head"><span>Gösterge</span><strong>Bizden</strong><strong>Harici</strong><strong>Toplam</strong></div>{[["Servis kaydı olan cihaz", report.service.devices, report.externalService.devices], ["Bekleyen arıza", report.service.pending, report.externalService.pending], ["Giderilen arıza", report.service.resolved, report.externalService.resolved]].map(([label, total, external]) => <div className="loona-service-matrix-row" key={String(label)}><span>{label}{label === "Bekleyen arıza" && <button className="loona-pending-link" type="button" aria-label="Bekleyen arızaları gör" title="Bekleyen arızaları gör" onClick={openPendingRecords}><ExternalLink size={14} /></button>}</span><strong>{Number(total) - Number(external)}</strong><strong>{external}</strong><strong>{total}</strong></div>)}</div></section></>}</>}
+
+    <InlineNotice message={message} error={error && page !== "create" ? error : ""} />
+    {companyGroup && <div className="loona-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeOverlay(); }}><section className="loona-modal" role="dialog" aria-modal="true" aria-labelledby="loona-company-title"><header><h2 id="loona-company-title">{companyGroup.adSoyad} · Cihazlar</h2><button className="loona-icon-button" aria-label="Kapat" onClick={closeOverlay}><X size={18} /></button></header><div className="loona-modal-body"><p className="loona-muted">{companyGroup.adet} cihaz · {companyGroup.servisAdet} servis kaydı olan cihaz</p><RecordGrid rows={companyDevices} onOpen={openRecord} />{companyNextOffset !== null && <button className="loona-button loona-button-secondary loona-load-more" disabled={busy} onClick={async () => { try { const result = await rpc<{ rows: Device[]; nextOffset: number | null }>("kurumsalFirmaCihazlari", companyGroup.firmaKey, companyNextOffset, { q: "", servisIslemi: companyServiceFilters.serviceOnly, kaynak: companyServiceFilters.source, bekleyenAriza: companyServiceFilters.pending }); setCompanyDevices((current) => [...current, ...result.rows]); setCompanyNextOffset(result.nextOffset); } catch (cause) { setError(cause instanceof Error ? cause.message : "Cihazlar yüklenemedi."); } }}>Daha fazla cihaz</button>}</div></section></div>}
+    {selected && <div className="loona-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeOverlay(); }}><section className="loona-modal" role="dialog" aria-modal="true" aria-labelledby="loona-modal-title"><header><h2 id="loona-modal-title">{serviceVisit ? (editingVisit ? "Teknik servis başvurusunu düzenle" : "Teknik servis başvurusu") : editing ? "Kaydı düzenle" : "Müşteri detayları"}</h2><button className="loona-icon-button" aria-label="Kapat" onClick={closeOverlay}><X size={18} /></button></header>{serviceVisit ? <form className="loona-form loona-modal-body" onSubmit={saveVisit}><div className="loona-form-grid"><Field label="Servise gönderen kişi" required value={visitDraft.adSoyad} onChange={(v) => setVisitDraft((current) => ({ ...current, adSoyad: v }))} /><Field label="Telefon" value={visitDraft.telefon} onChange={(v) => setVisitDraft((current) => ({ ...current, telefon: v }))} /><Field label="E-posta" value={visitDraft.email} onChange={(v) => setVisitDraft((current) => ({ ...current, email: v }))} /><Field label="Adres" value={visitDraft.adres} onChange={(v) => setVisitDraft((current) => ({ ...current, adres: v }))} /></div><FaultEditor value={visitDraft.servis.arizalar || []} onChange={(faults) => setVisitDraft((current) => ({ ...current, servis: { ...current.servis, arizalar: faults } }))} /><button className="loona-button loona-button-primary" disabled={busy}>Başvuruyu Kaydet</button></form> : editing ? <form className="loona-form loona-modal-body" onSubmit={saveEdit}><RecordFields value={editDraft} onChange={setEditDraft} /><FaultEditor value={editDraft.servis.arizalar || []} onChange={(faults) => setEditDraft((current) => ({ ...current, servis: { ...current.servis, arizalar: faults } }))} /><button className="loona-button loona-button-primary" disabled={busy}>Değişiklikleri Kaydet</button></form> : <div className="loona-modal-body"><div className="loona-detail-product"><img src="/loona-petbot.webp" alt="Loona Robot Köpek" /><div><strong>Loona Petbot</strong><Logo name={selected.platform === "Kurumsal" ? selected.firmaAdi : selected.platform} /></div></div><DetailRows record={selected} />{hasService(selected) && <><h3>Teknik servis bilgileri</h3><ServiceSummary service={selected.servis} /></>}<h3>Teknik servis başvuruları</h3>{selected.basvurular?.map((visit, index) => <article className="loona-visit" key={visit.id}><strong>Başvuru {index + 1} · {visit.data.customer.adSoyad}</strong><span>{formatDate(visit.data.servis.formTarihi)}</span><p>{visit.data.servis.arizalar?.map((fault) => `${fault.bildirim} (${fault.durum})`).join(" · ") || "Arıza detayı yok"}</p><button className="loona-button loona-button-secondary" type="button" onClick={() => { setEditingVisit(visit); setVisitDraft({ ...blankDraft(), ...visit.data.customer, servis: { ...blankService(), ...visit.data.servis } }); setServiceVisit(true); }}>Başvuruyu düzenle</button><button className="loona-button loona-button-secondary" type="button" onClick={() => void printRecord(selected, visit.id)}>Servis raporu PDF</button></article>)}<div className="loona-modal-actions"><button className="loona-button loona-button-secondary" type="button" onClick={openEdit}>Kaydı düzenle</button>{selected.seriNo && <button className="loona-button loona-button-secondary" type="button" onClick={() => { setEditingVisit(null); setVisitDraft({ ...blankDraft(), servis: { ...blankService(), formTarihi: isoToday() } }); setServiceVisit(true); }}>Yeni teknik servis</button>}<button className="loona-button loona-button-secondary" type="button" onClick={() => void printRecord(selected, "", true)}><FileText size={15} /> PDF indir</button>{hasService(selected) && <button className="loona-button loona-button-secondary" type="button" onClick={() => void printRecord(selected)}><FileText size={15} /> Teknik servis PDF</button>}<button className="loona-button loona-button-secondary" type="button" onClick={closeOverlay}>Kapat</button></div></div>}</section></div>}
+    <InlineNotice error={selected ? error : ""} />
+  </main>;
+}
+
+function HomeCard({ icon, title, detail, onClick }: { icon: ReactNode; title: string; detail: string; onClick(): void }) { return <button className="loona-home-card" type="button" onClick={onClick}><span className="loona-home-icon">{icon}</span><strong>{title}</strong><small>{detail}</small></button>; }
+function PageHeading({ title, detail }: { title: string; detail: string }) { return <header className="loona-page-title"><h1>{title}</h1><p>{detail}</p></header>; }
+function Field({ label, value, onChange, type = "text", placeholder = "", required = false }: { label: string; value: string; onChange(value: string): void; type?: string; placeholder?: string; required?: boolean }) { return <label className="loona-field">{label}<input type={type} value={value} placeholder={placeholder} required={required} onChange={(event) => onChange(event.target.value)} /></label>; }
+function RecordFields({ value, onChange }: { value: Draft; onChange(value: Draft): void }) {
+  const set = (key: keyof Draft, val: string) => onChange({ ...value, [key]: val });
+  return <><div className="loona-form-grid"><Field label="Ad Soyad" value={value.adSoyad} onChange={(v) => set("adSoyad", v)} /><Field label="Telefon" value={value.telefon} onChange={(v) => set("telefon", v)} /><Field label="E-posta" type="email" value={value.email} onChange={(v) => set("email", v)} /><Field label="Adres" value={value.adres} onChange={(v) => set("adres", v)} /><SerialField value={value.seriNo} onChange={(v) => set("seriNo", v)} /><label className="loona-field">Platform<LoonaSelect ariaLabel="Platform" value={value.platform} onChange={(platform) => set("platform", platform)} options={[{ value: "", label: "Belirtilmemiş" }, ...platforms.map((platform) => ({ value: platform, label: platform }))]} /></label>{value.platform === "Kurumsal" && <Field label="Firma adı" value={value.firmaAdi} onChange={(v) => set("firmaAdi", v)} />}<Field label="Sipariş Nu" value={value.siparisNo} onChange={(v) => set("siparisNo", v)} /><DateField label="Sipariş tarihi" value={value.siparisTarihi} onChange={(v) => set("siparisTarihi", v)} /><DateField label="Gönderim tarihi" value={value.gonderimTarihi} onChange={(v) => set("gonderimTarihi", v)} /></div><label className="loona-field">Sipariş durumu<LoonaSelect ariaLabel="Sipariş durumu" value={value.servis.siparisDurumu || "Aktif"} onChange={(siparisDurumu) => onChange({ ...value, servis: { ...value.servis, siparisDurumu } })} options={[{ value: "Aktif", label: "Aktif" }, { value: "İptal", label: "İptal" }]} /></label></>;
+}
+function DetailRows({ record }: { record: Device }) { const values: [string, string][] = [["Ad Soyad", record.adSoyad], ["Telefon", record.telefon], ["E-posta", record.email], ["Adres", record.adres], ["Seri Nu (S/N)", record.seriNo], ["Platform", record.platform === "Kurumsal" ? `Kurumsal · ${record.firmaAdi}` : record.platform], ["Sipariş Nu", record.siparisNo], ["Sipariş tarihi", formatDate(record.siparisTarihi)], ["Gönderim tarihi", formatDate(record.gonderimTarihi)]]; const copyable = new Set(["Ad Soyad", "Telefon", "E-posta", "Adres", "Seri Nu (S/N)", "Sipariş Nu"]); return <div className="loona-detail-grid">{values.map(([label, value]) => <div key={label}><small>{label}</small><span><strong>{value || "Belirtilmemiş"}</strong>{copyable.has(label) && value && <button type="button" className="loona-copy-button" title="Kopyala" aria-label={`${label} kopyala`} onClick={() => void navigator.clipboard?.writeText(value)}>⧉</button>}</span></div>)}</div>; }
+function ServiceSummary({ service }: { service: Service }) { const fields: [string, string][] = [["Form tarihi", formatDate(service.formTarihi)], ["Teknik servise geliş", formatDate(service.serviseGelis)], ["Yeniden gönderim", formatDate(service.tekrarGonderim)], ["Arıza işlem süresi", service.sure || ""], ["Onarım durumu", service.onarim || ""], ["Cihaz durumu", service.cihaz || ""], ["Garanti", service.garanti || ""], ["Ücret", service.ucret || ""], ["Teknik servis yetkilisi", service.yetkili || ""]]; return <div className="loona-detail-grid">{fields.filter(([, value]) => value && value !== "Belirtilmemiş").map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}{(service.arizalar || []).map((fault, index) => <div className="loona-detail-fault" key={fault.id}><small>Arıza {index + 1} · {fault.durum}</small><strong>{fault.bildirim}</strong>{fault.islemler?.map((operation, operationIndex) => <p key={operationIndex}>{operation.islem}{operation.parca ? ` · ${operation.parca}` : ""}{operation.test ? ` · ${operation.test}` : ""}</p>)}</div>)}</div>; }
+function RecordGrid({ rows, onOpen, onCompany }: { rows: ListedRecord[]; onOpen(record: Device): void; onCompany?(group: CompanyGroup): void }) {
+  return <div className="loona-record-grid">{rows.map((row, index) => "firmaGrubu" in row ? <button className="loona-record-card loona-company-card" type="button" key={`${row.firmaKey}-${index}`} onClick={() => onCompany?.(row)}><div><strong>{row.adSoyad}</strong><p>{row.adet} cihaz ? {row.servisAdet} servis kaydı olan cihaz</p><small>{row.iptalAdet} iptal ? Cihazları görüntüle ?</small></div><Logo name={row.adSoyad} /></button> : <article className={`loona-record-card${hasService(row) ? " has-service" : ""}`} role="group" aria-label={`${row.adSoyad || row.firmaAdi || "İsimsiz kayıt"} müşteri kartı`} tabIndex={0} key={row.kayitId || index} onClick={(event) => { if (event.target instanceof Element && event.target.closest("a,button")) return; onOpen(row); }} onKeyDown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(row); } }}><img className="loona-record-product" src="/loona-petbot.webp" alt="" /><strong>{row.adSoyad || row.firmaAdi || "İsimsiz kayıt"}</strong><span className="loona-record-serial">S/N: {row.seriNo ? row.seriNo : "Belirtilmemiş"}</span><span className="loona-record-phone">Telefon: {row.telefon || "?"}</span><span>Sipariş Nu: {row.siparisNo || "?"}</span>{row.telefon && <a className="loona-call-button" href={`tel:${row.telefon.replace(/[^\d+]/g, "")}`} aria-label={`${row.adSoyad || row.seriNo}: ara`} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>Ara</a>}{hasService(row) && <small className="loona-service-badge"><Wrench size={12} /> Teknik Servis</small>}<Logo name={row.platform === "Kurumsal" ? row.firmaAdi : row.platform || "Belirtilmemiş"} /></article>)}</div>;
+}
+function InlineNotice({ message = "", error = "" }: { message?: string; error?: string }) { if (!message && !error) return null; return <p className={`loona-notice ${error ? "is-error" : "is-success"}`} role={error ? "alert" : "status"}>{error || message}</p>; }
+function activityLabel(value: string) { return ({ record_created: "Yeni kayıt", record_updated: "Kayıt güncellendi", service_opened: "Teknik servis açıldı", service_updated: "Servis kaydı güncellendi" } as Record<string, string>)[value] || value; }

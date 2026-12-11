@@ -36,6 +36,7 @@ import { InstallAppButton } from "@/features/pwa/install-app-button";
 import { useInventory } from "@/features/inventory/use-inventory-storage";
 import { useCurrentPage } from "@/features/inventory/use-current-page";
 import { BulkMovementLine, ProductDraft, StockMovement } from "@/features/inventory/types";
+import { LoonaApp } from "@/features/loona/loona-app";
 
 function normalizeBarcodeScan(value: string) {
   return value.trim().replace(/^\*|\*$/g, "").toUpperCase().replace(/^(IN|OUT)\*/, "$1-");
@@ -103,7 +104,7 @@ export default function ProductCatalog() {
   const [newCategoryName, setNewCategoryName] = useState("");
   const [categoryError, setCategoryError] = useState("");
   const [movementMode, setMovementMode] = useState<"in" | "out" | "bulk" | "edit" | null>(null);
-  const [movementPeriod, setMovementPeriod] = useState<MovementPeriod>("all");
+  const [movementPeriod, setMovementPeriod] = useState<MovementPeriod>("day");
   const [movementPeriodRange, setMovementPeriodRange] = useState<{ start: Date; end: Date } | null>(null);
   const [editingMovementId, setEditingMovementId] = useState("");
   const [movementProductId, setMovementProductId] = useState("");
@@ -123,6 +124,10 @@ export default function ProductCatalog() {
   const [isPreparingImage, setIsPreparingImage] = useState(false);
   const [productToArchive, setProductToArchive] = useState<Product | null>(null);
   const [isArchivingProduct, setIsArchivingProduct] = useState(false);
+
+  useEffect(() => {
+    setMovementPeriodRange(getMovementPeriodRange("day", new Date()));
+  }, []);
 
   const showScanFeedback = useCallback((message: string, kind: "success" | "error") => {
     setScanFeedback({ message, kind });
@@ -364,6 +369,7 @@ export default function ProductCatalog() {
     movements: ["ENVANTER", "Stok hareketleri", ""],
     stock: ["ENVANTER", "Stok durumu", ""],
     reports: ["ANALİZ", "Raporlar", "Ürün kataloğundaki mevcut verilerin özeti."],
+    loona: ["LOONA", "Loona", ""],
   } as const;
 
   async function addCategory() {
@@ -660,6 +666,9 @@ export default function ProductCatalog() {
           <a className={`nav-link ${currentPage === "reports" ? "active" : ""}`} href="#reports" title="Raporlar" onClick={() => { setCurrentPage("reports"); setIsSidebarExpanded(false); }} aria-current={currentPage === "reports" ? "page" : undefined}>
             <ChartNoAxesCombined size={18} /> <span>Rapor</span>
           </a>
+          <a className={`nav-link loona-nav-link ${currentPage === "loona" ? "active" : ""}`} href="#loona" title="Loona" onClick={() => { setCurrentPage("loona"); setIsSidebarExpanded(false); }} aria-current={currentPage === "loona" ? "page" : undefined}>
+            <img className="loona-nav-logo" src="/loona-logo.png" alt="" width={1160} height={403} /> <span>Loona</span>
+          </a>
         </nav>
         <InstallAppButton />
       </aside>
@@ -667,7 +676,7 @@ export default function ProductCatalog() {
       <section className="main-panel">
         {scanFeedback && <div className={`scanner-feedback ${scanFeedback.kind}`} role={scanFeedback.kind === "error" ? "alert" : "status"}>{scanFeedback.message}</div>}
         <div className="page-content" id={currentPage}>
-          <div className="page-heading">
+          <div className={`page-heading ${currentPage === "loona" ? "loona-page-heading" : ""}`}>
             <div>
               <div className="eyebrow">{pageTitles[currentPage][0]}</div>
               <h1>{pageTitles[currentPage][1]}</h1>
@@ -696,6 +705,8 @@ export default function ProductCatalog() {
               <Plus size={17} strokeWidth={2.4} /> {currentPage === "categories" ? "Yeni kategori" : "Ürün ekle"}
             </button>}
           </div>
+
+          {currentPage === "loona" && <LoonaApp />}
 
           {currentPage === "overview" && <>
             <section className="summary-grid overview-summary-grid" aria-label="Envanter özeti">
