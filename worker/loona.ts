@@ -25,7 +25,6 @@ type Service = {
   ucret: string;
   yetkili: string;
   urun: string;
-  siparisDurumu: string;
   arizalar: Fault[];
   [key: string]: unknown;
 };
@@ -100,7 +99,7 @@ const PLATFORMS = ["Shopify", "ikas", "Trendyol", "Hepsiburada", "Kurumsal"];
 const SERVICE_FIELDS = ["formTarihi", "serviseGelis", "tekrarGonderim", "sure", "onarim", "cihaz", "garanti", "ucret", "yetkili"] as const;
 const serviceDefaults = (): Service => ({
   formTarihi: "", serviseGelis: "", tekrarGonderim: "", sure: "", onarim: "", cihaz: "", garanti: "", ucret: "", yetkili: "",
-  urun: "Loona Petbot", siparisDurumu: "Aktif", arizalar: [],
+  urun: "Loona Petbot", arizalar: [],
 });
 const text = (v: unknown) => String(v ?? "").trim();
 const normalized = (v: unknown) => text(v).normalize("NFKC").toLocaleLowerCase("tr-TR");
@@ -134,7 +133,6 @@ function serviceJson(input: unknown): Service {
   for (const key of SERVICE_FIELDS) result[key] = text(source[key]).slice(0, 10000);
   result.sure = serviceDurationDays(result.serviseGelis, result.tekrarGonderim) || result.sure;
   result.urun = "Loona Petbot";
-  result.siparisDurumu = source.siparisDurumu === "İptal" ? "İptal" : "Aktif";
   if (!dateValid(result.formTarihi) || !dateValid(result.serviseGelis) || !dateValid(result.tekrarGonderim)) throw new Error("Tarih YYYY-AA-GG biçiminde olmalıdır.");
   if (result.serviseGelis && result.tekrarGonderim && result.tekrarGonderim < result.serviseGelis) throw new Error("Bitiş veya yeniden gönderim tarihi başlangıç tarihinden önce olamaz.");
   const faults = Array.isArray(source.arizalar) ? source.arizalar : [];
@@ -160,7 +158,7 @@ function serviceJson(input: unknown): Service {
 }
 
 function legacyService(row: DeviceRow): Service {
-  const service = parseJson<Service>(row.service_json, serviceDefaults());
+  const service = serviceJson(parseJson<Service>(row.service_json, serviceDefaults()));
   const result: Service = { ...serviceDefaults(), ...service, urun: "Loona Petbot", arizalar: Array.isArray(service.arizalar) ? service.arizalar : [] };
   result.sure = serviceDurationDays(result.serviseGelis, result.tekrarGonderim) || result.sure;
   result.arizalar.forEach((fault) => {
@@ -176,7 +174,7 @@ function legacyService(row: DeviceRow): Service {
 }
 
 function visitFromRow(row: VisitRow): Visit {
-  return { id: row.id, deviceId: row.device_id, serial: row.serial_number, data: { customer: parseJson(row.customer_json, {}), servis: parseJson(row.service_json, serviceDefaults()) }, version: row.version, createdAt: row.created_at };
+  return { id: row.id, deviceId: row.device_id, serial: row.serial_number, data: { customer: parseJson(row.customer_json, {}), servis: serviceJson(parseJson(row.service_json, serviceDefaults())) }, version: row.version, createdAt: row.created_at };
 }
 
 function deviceFromRow(row: DeviceRow, visits: Visit[], index: number): Device {
@@ -210,7 +208,6 @@ function hasPendingFault(record: Device) {
   return faults.some((fault) => fault.durum !== "Giderildi" && fault.durum !== "Giderilmedi");
 }
 function status(record: Device) {
-  if (record.servis.siparisDurumu === "İptal") return "İptal";
   const faults = [...(record.servis.arizalar || []), ...(record.basvurular || []).flatMap((visit) => visit.data.servis.arizalar || [])];
   if (!faults.length) return record.bildirilenArizalar || record.yapilanIslemler || serviceRecord(record) ? "Servis bilgisi mevcut" : "Servis kaydı yok";
   if (faults.every((fault) => fault.durum === "Giderildi")) return "Giderildi";
@@ -273,7 +270,7 @@ function orderReport(list: Device[], requestedYear?: unknown) {
   const now = new Date(), today = reportDateKey(now), todayDate = new Date(`${today}T12:00:00Z`);
   const currentYear = Number(today.slice(0, 4));
   const datedYears = list.flatMap((record) => {
-    if (record.servis.siparisDurumu === "\u00c4\u00b0ptal" || isUnspecifiedPlatform(record.platform) || !record.siparisTarihi) return [];
+    if (isUnspecifiedPlatform(record.platform) || !record.siparisTarihi) return [];
     try {
       const orderDate = dateAtIstanbulParts(record.siparisTarihi);
       const date = dateAtIstanbulParts(record.gonderimTarihi || record.siparisTarihi);
@@ -297,11 +294,9 @@ function orderReport(list: Device[], requestedYear?: unknown) {
   const trendByMonth = new Map<string, (typeof trend)[number]>(trend.map((entry): [string, (typeof trend)[number]] => [entry.key, entry]));
   const service = { devices: 0, visits: 0, faults: 0, pending: 0, resolved: 0, needsAttention: 0, legacy: 0 };
   const externalService = { records: 0, devices: 0, visits: 0, faults: 0, pending: 0, resolved: 0, needsAttention: 0, legacy: 0 };
-  let missing = 0, invalid = 0, future = 0, allTime = 0, lifetimeTotal = 0, activeRecords = 0, cancelledRecords = 0;
+  let missing = 0, invalid = 0, future = 0, allTime = 0, lifetimeTotal = 0;
 
   for (const record of list) {
-    if (record.servis.siparisDurumu === "\u00c4\u00b0ptal") { cancelledRecords++; continue; }
-    activeRecords++;
     const visits = record.basvurular || [];
     if (oldServiceRecord(record) || visits.length) service.devices++;
     service.visits += visits.length;
@@ -376,7 +371,7 @@ function orderReport(list: Device[], requestedYear?: unknown) {
     future,
     allTime,
     lifetimeTotal,
-    records: { total: list.length, active: activeRecords, cancelled: cancelledRecords, excludedByDate: Math.max(0, activeRecords - externalService.records - allTime) },
+    records: { total: list.length },
     service,
     externalService,
   };
@@ -416,7 +411,7 @@ function serviceExportData(list: Device[], includeAllRecords = false) {
   return { count: outputs.length, sheets: [{ name: includeAllRecords ? "Tüm Kayıtlar" : "Servis Kayıtları", rows, highlightedRows }] };
 }
 function technicalServiceSingleSheetData(list: Device[]) {
-  const rows: unknown[][] = [["Kaynak", "Ad Soyad", "Telefon", "E-posta", "Adres", "Seri Nu (S/N)", "Platform", "Sipariş Nu", "Sipariş Tarihi", "Satış Gönderim Tarihi", "Servis Durumu", "Form Tarihi", "Servise Geliş", "Müşteriye Yeniden Gönderim", "Arıza İşlem Süresi (Gün)", "Onarım Durumu", "Cihaz Durumu", "Garanti Türü", "Talep Edilen Ücret (TL)", "Teknik Servis Yetkilisi", "Arıza Nu", "Arıza Bildirimi", "Arıza Türü", "Olası Sebep", "Arıza Durumu", "Arıza Servise Geliş", "Arıza Yeniden Gönderim", "Yapılan İşlem", "Değiştirilen Parça", "Test ve Sonuç", "Eski Kayıt Arızası", "Eski Kayıt İşlemi"]];
+  const rows: unknown[][] = [["Kaynak", "Ad Soyad", "Telefon", "E-posta", "Adres", "Seri Nu (S/N)", "Platform", "Sipariş Nu", "Sipariş Tarihi", "Satış Gönderim Tarihi", "Servis Durumu", "Form Tarihi", "Servise Geliş", "Müşteriye Yeniden Gönderim", "Arıza İşlem Süresi (Gün)", "Onarım Durumu", "Cihaz Durumu", "Garanti Türü", "Talep Edilen Ücret (TL)", "Teknik Servis Yetkilisi", "Arıza Nu", "Arıza Bildirimi", "Arıza Türü", "Olası Sebep", "Arıza Durumu", "Arıza Servise Geliş", "Arıza Yeniden Gönderim", "Yapılan İşlem", "Değiştirilen Parça", "Test ve Sonuç"]];
   const highlightedRows: number[] = [];
   for (const record of list) {
     const entries: { customer: Device; service: Service }[] = [];
@@ -431,7 +426,7 @@ function technicalServiceSingleSheetData(list: Device[]) {
         const operations = fault?.islemler?.length ? fault.islemler : [null];
         for (const operation of operations) {
           highlightedRows.push(rows.length + 1);
-          rows.push([...base, fault ? faultIndex + 1 : "", fault?.bildirim || "", fault?.tur || "", fault?.sebep || "", fault?.durum || "", dateLabel(fault?.serviseGelis), dateLabel(fault?.tekrarGonderim), operation?.islem || "", operation?.parca || "", operation?.test || "", fault ? "" : record.bildirilenArizalar || "", fault ? "" : record.yapilanIslemler || ""]);
+          rows.push([...base, fault ? faultIndex + 1 : "", fault?.bildirim || "", fault?.tur || "", fault?.sebep || "", fault?.durum || "", dateLabel(fault?.serviseGelis), dateLabel(fault?.tekrarGonderim), operation?.islem || "", operation?.parca || "", operation?.test || ""]);
         }
       }
     }
@@ -491,12 +486,12 @@ async function handleRpc(env: Env, method: string, args: unknown[]) {
         else platformCounts.set(key, { key, label, count: 1 });
       });
       const sortedPlatformCounts = [...platformCounts.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "tr"));
-      const rows: (Device | { firmaGrubu: true; firmaKey: string; adSoyad: string; adet: number; servisAdet: number; iptalAdet: number })[] = [], groups = new Map<string, { firmaGrubu: true; firmaKey: string; adSoyad: string; adet: number; servisAdet: number; iptalAdet: number }>();
+      const rows: (Device | { firmaGrubu: true; firmaKey: string; adSoyad: string; adet: number; servisAdet: number })[] = [], groups = new Map<string, { firmaGrubu: true; firmaKey: string; adSoyad: string; adet: number; servisAdet: number }>();
       matched.forEach((r) => {
         if (r.platform === "Kurumsal" && normalized(r.firmaAdi)) {
           const key = companyKey(r.firmaAdi); let group = groups.get(key);
-          if (!group) { group = { firmaGrubu: true, firmaKey: key, adSoyad: r.firmaAdi, adet: 0, servisAdet: 0, iptalAdet: 0 }; groups.set(key, group); rows.push(group); }
-          group.adet++; if (serviceRecord(r)) group.servisAdet++; if (r.servis.siparisDurumu === "İptal") group.iptalAdet++;
+          if (!group) { group = { firmaGrubu: true, firmaKey: key, adSoyad: r.firmaAdi, adet: 0, servisAdet: 0 }; groups.set(key, group); rows.push(group); }
+          group.adet++; if (serviceRecord(r)) group.servisAdet++;
         } else rows.push(r);
       });
       return { total: matched.length, cardTotal: rows.length, platformCounts: sortedPlatformCounts, rows: rows.slice(offset, offset + limit), nextOffset: offset + limit < rows.length ? offset + limit : null };
@@ -514,16 +509,13 @@ async function handleRpc(env: Env, method: string, args: unknown[]) {
       if (text(form.orijinalSurum) !== current.version) throw new Error("Kayıt değişti; yeniden açın.");
       if (current.platform === "Kurumsal" && !current.company_name) throw new Error("Önce firma alanlarını güncelleyin.");
       if (current.serial_number !== text(form.orijinalSeriNo) || current.customer_name !== text(form.orijinalAdSoyad)) throw new Error("Kayıt siz açtıktan sonra değişmiş olabilir. Yeniden sorgulayın.");
-      const currentService = parseJson<Service>(current.service_json, serviceDefaults());
-      const serviceHasData = input.servis.arizalar.length > 0 || SERVICE_FIELDS.some((key) => text(input.servis[key]));
-      if (currentService.siparisDurumu === "İptal" && (input.gonderimTarihi || serviceHasData)) throw new Error("Önce iptali geri alın.");
       if (input.seriNo && input.seriNo.toLocaleLowerCase("tr-TR") !== current.serial_number.toLocaleLowerCase("tr-TR")) {
         const duplicate = await env.DB.prepare("SELECT id FROM loona_devices WHERE serial_number = ? COLLATE NOCASE AND id <> ? LIMIT 1").bind(input.seriNo, current.id).first();
         if (duplicate) throw new Error("Bu seri numarası başka bir kayıtta bulunuyor.");
       }
       const version = uuid(), now = new Date().toISOString();
       const updated = await env.DB.prepare(`UPDATE loona_devices SET customer_name=?, phone=?, address=?, serial_number=?, platform=?, email=?, order_date=?, shipment_date=?, legacy_faults=?, legacy_operations=?, order_number=?, service_json=?, company_name=?, updated_at=?, version=? WHERE id=? AND version=?`)
-        .bind(input.adSoyad, input.telefon, input.adres, input.seriNo, input.platform, input.email, input.siparisTarihi, input.gonderimTarihi, input.bildirilenArizalar, input.yapilanIslemler, input.siparisNo, JSON.stringify({ ...input.servis, siparisDurumu: currentService.siparisDurumu === "İptal" ? "İptal" : input.servis.siparisDurumu }), input.firmaAdi, now, version, current.id, current.version).run();
+        .bind(input.adSoyad, input.telefon, input.adres, input.seriNo, input.platform, input.email, input.siparisTarihi, input.gonderimTarihi, input.bildirilenArizalar, input.yapilanIslemler, input.siparisNo, JSON.stringify(input.servis), input.firmaAdi, now, version, current.id, current.version).run();
       if (!updated.meta.changes) throw new Error("Kayıt değişti; yeniden açın.");
       return { success: true, message: "Kayıt güncellendi.", satir: current.id };
     }
@@ -532,8 +524,6 @@ async function handleRpc(env: Env, method: string, args: unknown[]) {
       const id = text(ref.kayitId), row = await env.DB.prepare("SELECT * FROM loona_devices WHERE id = ?").bind(id).first<DeviceRow>();
       if (!row || row.version !== text(ref.surum)) throw new Error("Cihaz kaydı değişti; yeniden açın.");
       if (!row.serial_number) throw new Error("Önce cihazın seri numarasını kaydedin.");
-      const existingService = parseJson<Service>(row.service_json, serviceDefaults());
-      if (existingService.siparisDurumu === "İptal") throw new Error("İptal edilmiş cihaz için önce siparişi etkinleştirin.");
       const sourceCustomer = (payload.customer || {}) as Record<string, unknown>, customer: Record<string, string> = {};
       for (const key of ["adSoyad", "telefon", "email", "adres", "siparisNo", "siparisTarihi"]) customer[key] = text(sourceCustomer[key]).slice(0, 2000);
       if (!customer.adSoyad) throw new Error("Servise gönderen kişinin adı gerekli.");
@@ -561,7 +551,7 @@ async function handleRpc(env: Env, method: string, args: unknown[]) {
         const v = (r.basvurular || []).find((visit) => visit.id === ref.basvuruId);
         if (!v) throw new Error("Başvuru bulunamadı.");
         output = { ...r, ...v.data.customer, firmaAdi: r.firmaAdi, platform: r.platform, siparisNo: v.data.customer.siparisNo || r.siparisNo, siparisTarihi: v.data.customer.siparisTarihi || r.siparisTarihi, servis: v.data.servis, basvurular: [], servisBelgesi: true };
-      } else if (ref.sadeceKayit) output = { ...output, servis: { ...serviceDefaults(), siparisDurumu: r.servis.siparisDurumu }, bildirilenArizalar: "", yapilanIslemler: "", basvurular: [] };
+      } else if (ref.sadeceKayit) output = { ...output, servis: serviceDefaults(), bildirilenArizalar: "", yapilanIslemler: "", basvurular: [] };
       else if (r.platform === "Kurumsal" && oldServiceRecord(r)) output = { ...output, servisBelgesi: true };
       const today = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Istanbul", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date());
       return { record: output, today, filename: `${serviceRecord(output) ? "LOONA_Teknik_Servis_" : "LOONA_Kayit_Bilgisi_"}${String(r.seriNo || r.satir).replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf` };
