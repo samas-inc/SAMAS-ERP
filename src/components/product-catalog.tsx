@@ -8,6 +8,7 @@ import {
   ChartNoAxesCombined,
   ChevronDown,
   ClipboardList,
+  Download,
   ImagePlus,
   LayoutGrid,
   LayoutDashboard,
@@ -24,6 +25,7 @@ import Image from "next/image";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCurrency, Product } from "@/lib/products";
 import { BarcodeLabel, barcodeValue } from "@/features/inventory/barcode";
+import { buildLoonaWorkbook } from "@/features/loona/xlsx";
 import { addCategory as addCategoryRequest, addMovements, deleteMovement as deleteMovementRequest, updateMovement } from "@/features/inventory/inventory-service";
 import { archiveProductRequest, getErrorMessage, priceToInput, requestProducts, saveProductRequest, toProductInput } from "@/features/inventory/product-service";
 import { prepareProductImage, uploadProductImage } from "@/features/inventory/product-images";
@@ -106,6 +108,8 @@ export default function ProductCatalog() {
   const [movementMode, setMovementMode] = useState<"in" | "out" | "bulk" | "edit" | null>(null);
   const [movementPeriod, setMovementPeriod] = useState<MovementPeriod>("day");
   const [movementPeriodRange, setMovementPeriodRange] = useState<{ start: Date; end: Date } | null>(null);
+  const [reportPeriod, setReportPeriod] = useState<MovementPeriod>("month");
+  const [reportPeriodRange, setReportPeriodRange] = useState<{ start: Date; end: Date } | null>(null);
   const [editingMovementId, setEditingMovementId] = useState("");
   const [movementProductId, setMovementProductId] = useState("");
   const [movementType, setMovementType] = useState<"in" | "out">("in");
@@ -129,6 +133,7 @@ export default function ProductCatalog() {
 
   useEffect(() => {
     setMovementPeriodRange(getMovementPeriodRange("day", new Date()));
+    setReportPeriodRange(getMovementPeriodRange("month", new Date()));
   }, []);
 
   const showScanFeedback = useCallback((message: string, kind: "success" | "error") => {
@@ -316,6 +321,40 @@ export default function ProductCatalog() {
   const categorizedProductCount = products.filter((product) => product.category.trim()).length;
   const uncategorizedProductCount = products.length - categorizedProductCount;
   const configuredPrices = products.filter((product) => product.salePriceCents !== null);
+  const reportMovements = useMemo(() => {
+    if (!reportPeriodRange) return stockMovements;
+    return stockMovements.filter((movement) => {
+      const occurredAt = new Date(movement.occurredAt);
+      return !Number.isNaN(occurredAt.getTime()) && occurredAt >= reportPeriodRange.start && occurredAt < reportPeriodRange.end;
+    });
+  }, [reportPeriodRange, stockMovements]);
+  const reportStockLevels = useMemo(() => getStockLevels(products, stockMovements), [products, stockMovements]);
+  const reportStockQuantity = reportStockLevels.reduce((sum, level) => sum + Math.max(0, level.quantity), 0);
+  const reportCriticalCount = reportStockLevels.filter((level) => level.status !== "normal").length;
+  const reportStockValue = reportStockLevels.reduce((sum, level) => sum + Math.max(0, level.quantity) * (level.product.salePriceCents ?? 0), 0);
+  const reportFlow = reportMovements.reduce((totals, movement) => {
+    if (movement.type === "in") totals.inbound += movement.quantity;
+    else totals.outbound += movement.quantity;
+    return totals;
+  }, { inbound: 0, outbound: 0 });
+  const reportTopProducts = useMemo(() => {
+    const totals = new Map<string, { product: Product; inbound: number; outbound: number }>();
+    for (const movement of reportMovements) {
+      const product = products.find((item) => item.id === movement.productId);
+      if (!product) continue;
+      const total = totals.get(product.id) ?? { product, inbound: 0, outbound: 0 };
+      if (movement.type === "in") total.inbound += movement.quantity;
+      else total.outbound += movement.quantity;
+      totals.set(product.id, total);
+    }
+    return [...totals.values()];
+  }, [products, reportMovements]);
+  const reportCategoryLevels = categories.map((category) => {
+    const levels = reportStockLevels.filter((level) => level.product.category === category);
+    const quantity = levels.reduce((sum, level) => sum + Math.max(0, level.quantity), 0);
+    return { category, products: levels.length, quantity, share: reportStockQuantity ? quantity / reportStockQuantity * 100 : 0 };
+  }).sort((a, b) => b.quantity - a.quantity || a.category.localeCompare(b.category, "tr"));
+  const reportPeriodLabel = { all: "T\u00fcm zamanlar", day: "Bug\u00fcn", week: "Bu hafta", month: "Bu ay", year: "Bu y\u0131l" }[reportPeriod];
   const periodMovements = useMemo(() => {
     const range = movementPeriodRange;
     if (!range) return stockMovements;
@@ -395,6 +434,34 @@ export default function ProductCatalog() {
 
   function localDateTimeValue(date = new Date()) {
     return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  }
+
+  function downloadMovementSummary(period: "all" | "week" | "month" | "year") {
+    const range = period === "all" ? null : getMovementPeriodRange(period, new Date());
+    const totals = new Map<string, { inbound: number; outbound: number }>();
+    for (const movement of stockMovements) {
+      const occurredAt = new Date(movement.occurredAt);
+      if (Number.isNaN(occurredAt.getTime()) || (range && (occurredAt < range.start || occurredAt >= range.end))) continue;
+      const current = totals.get(movement.productId) ?? { inbound: 0, outbound: 0 };
+      if (movement.type === "in") current.inbound += movement.quantity;
+      else current.outbound += movement.quantity;
+      totals.set(movement.productId, current);
+    }
+    const rows: (string | number)[][] = [["\u00dcr\u00fcn ad\u0131", "Giri\u015f miktar\u0131", "\u00c7\u0131k\u0131\u015f miktar\u0131"]];
+    for (const product of [...products].sort((a, b) => a.name.localeCompare(b.name, "tr"))) {
+      const total = totals.get(product.id);
+      if (total) rows.push([product.name, total.inbound, total.outbound]);
+    }
+    const workbook = buildLoonaWorkbook([{ name: "Hareket \u00d6zeti", rows }]);
+    const url = URL.createObjectURL(workbook);
+    const anchor = document.createElement("a");
+    const suffix = { all: "Tum-Zamanlar", week: "Haftalik", month: "Aylik", year: "Yillik" }[period];
+    anchor.href = url;
+    anchor.download = `stok-hareketleri-${suffix}-${localDateTimeValue().slice(0, 10)}.xlsx`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
 
   function openMovementForm(mode: "in" | "out" | "bulk") {
@@ -688,6 +755,12 @@ export default function ProductCatalog() {
               <h1>{pageTitles[currentPage][1]}</h1>
               {pageTitles[currentPage][2] && <p>{pageTitles[currentPage][2]}</p>}
             </div>
+            {currentPage === "movements" && <details className="movement-export-menu">
+              <summary><Download size={15} /><span>Excel indir</span><ChevronDown size={14} /></summary>
+              <div className="movement-export-menu-options">
+                {([ ["week", "Haftal\u0131k"], ["month", "Ayl\u0131k"], ["year", "Y\u0131ll\u0131k"], ["all", "T\u00fcm zamanlar"] ] as const).map(([period, label]) => <button key={period} type="button" onClick={(event) => { downloadMovementSummary(period); event.currentTarget.closest("details")?.removeAttribute("open"); }}><span>{label} hareketler</span><Download size={13} /></button>)}
+              </div>
+            </details>}
             {(currentPage === "products" || currentPage === "categories") && <button
               className="primary-button"
               onClick={() => {
@@ -821,8 +894,33 @@ export default function ProductCatalog() {
           />}
 
           {currentPage === "reports" && <>
-            <section className="summary-grid report-grid"><article className="summary-card"><span>Toplam ürün</span><strong>{isLoading ? "—" : products.length}</strong><small>Aktif ürün kartı</small></article><article className="summary-card"><span>Kategori sayısı</span><strong>{isLoading ? "—" : categoryCount}</strong><small>Boş kategoriler hariç</small></article><article className="summary-card"><span>Fiyat kapsamı</span><strong>{isLoading || products.length === 0 ? "—" : `${Math.round(configuredPrices.length / products.length * 100)}%`}</strong><small>Satış fiyatı tanımlı ürün oranı</small></article></section>
-            <section className="catalog-panel"><div className="catalog-heading"><h2>Kategori dağılımı</h2><span className="table-count">{products.length} ürün</span></div>{categoryCount ? <div className="category-report">{categories.map((category) => { const count = products.filter((product) => product.category === category).length; const share = products.length ? count / products.length * 100 : 0; return <div className="category-report-row" key={category}><div><strong>{category}</strong><span>{count} ürün · %{Math.round(share)}</span></div><div className="report-track"><i style={{ width: `${share}%` }} /></div></div>; })}</div> : <div className="overview-empty">{isLoading ? "Rapor hazırlanıyor..." : "Rapor oluşturmak için önce ürün kartı ve kategori ekleyin."}</div>}</section>
+            <section className="report-toolbar">
+              <div><span>Rapor dönemi</span><strong>{reportPeriodLabel}</strong></div>
+              <label><span className="sr-only">Rapor dönemi seç</span><select value={reportPeriod} onChange={(event) => { const value = event.target.value as MovementPeriod; setReportPeriod(value); setReportPeriodRange(getMovementPeriodRange(value, new Date())); }}>
+                {[{ value: "all", label: "Tümü" }, { value: "day", label: "Günlük" }, { value: "week", label: "Haftalık" }, { value: "month", label: "Aylık" }, { value: "year", label: "Yıllık" }].map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select><ChevronDown size={15} /></label>
+            </section>
+            <section className="report-flow-grid">
+              <article className="catalog-panel report-flow-card inbound"><div><span className="summary-icon green"><ArrowDownToLine size={16} /></span><div><h2>Stok girişi</h2><small>{reportPeriodLabel} &#183; {reportMovements.filter((movement) => movement.type === "in").length} işlem</small></div></div><strong>{movementQuantityFormatter.format(reportFlow.inbound)}</strong><small>birim giriş</small></article>
+              <article className="catalog-panel report-flow-card outbound"><div><span className="summary-icon amber"><ArrowUpRight size={16} /></span><div><h2>Stok çıkışı</h2><small>{reportPeriodLabel} &#183; {reportMovements.filter((movement) => movement.type === "out").length} işlem</small></div></div><strong>{movementQuantityFormatter.format(reportFlow.outbound)}</strong><small>birim çıkış</small></article>
+            </section>
+            <section className="summary-grid report-grid inventory-report-kpis">
+              <article className="summary-card"><span>Ürün çeşidi</span><strong>{isLoading ? "—" : products.length}</strong><small>Aktif ürün kartı</small></article>
+              <article className="summary-card"><span>Toplam stok</span><strong>{isLoading ? "—" : movementQuantityFormatter.format(reportStockQuantity)}</strong><small>Mevcut stoktaki toplam miktar</small></article>
+              <article className="summary-card"><span>Kritik / tükenen</span><strong>{isLoading ? "—" : reportCriticalCount}</strong><small>Minimum seviyenin altındaki ürün</small></article>
+              <article className="summary-card"><span>Stok satış değeri</span><strong>{isLoading ? "—" : formatCurrency(reportStockValue)}</strong><small>Tanımlı satış fiyatlarıyla yaklaşık değer</small></article>
+            </section>
+            <section className="report-top-products">
+              {[{ type: "inbound" as const, title: "En çok stok girişi", icon: <ArrowDownToLine size={16} />, metric: "inbound" as const }, { type: "outbound" as const, title: "En çok stok çıkışı", icon: <ArrowUpRight size={16} />, metric: "outbound" as const }].map((group) => {
+                const rows = [...reportTopProducts].filter((item) => item[group.metric] > 0).sort((a, b) => b[group.metric] - a[group.metric]).slice(0, 5);
+                const max = Math.max(1, ...rows.map((item) => item[group.metric]));
+                return <article className="catalog-panel report-top-card" key={group.type}><div className="catalog-heading"><div className="report-top-title">{group.icon}<h2>{group.title}</h2></div><small>{reportPeriodLabel}</small></div>{rows.length ? <div className="report-top-list">{rows.map(({ product, ...totals }, index) => <div className="report-top-row" key={product.id}><span>{index + 1}</span><ProductThumbnail imageUrl={product.imageUrl} className="movement-history-thumbnail" /><div><strong>{product.name}</strong><i><b style={{ width: `${totals[group.metric] / max * 100}%` }} /></i></div><strong>{movementQuantityFormatter.format(totals[group.metric])} {product.unit}</strong></div>)}</div> : <div className="overview-empty">Bu dönemde stok hareketi bulunmuyor.</div>}</article>;
+              })}
+            </section>
+            <section className="report-detail-grid">
+              <article className="catalog-panel"><div className="catalog-heading"><div><h2>Kategori bazında stok</h2><p>Stok miktarı en yüksek kategoriler</p></div></div>{reportCategoryLevels.length ? <div className="category-report">{reportCategoryLevels.map((item) => <div className="category-report-row" key={item.category}><div><strong>{item.category}</strong><span>{item.products} ürün {"\u00b7"} {movementQuantityFormatter.format(item.quantity)} stok</span></div><div className="report-track"><i style={{ width: `${Math.max(item.quantity ? 4 : 0, item.share)}%` }} /></div></div>)}</div> : <div className="overview-empty">Henüz kategori raporu oluşturacak veri yok.</div>}</article>
+              <article className="catalog-panel"><div className="catalog-heading"><div><h2>Stok uyarıları</h2><p>Minimum stok seviyesine göre</p></div><span className="table-count">{reportCriticalCount}</span></div>{reportStockLevels.filter((level) => level.status !== "normal").length ? <div className="report-stock-alerts">{reportStockLevels.filter((level) => level.status !== "normal").sort((a, b) => a.quantity - b.quantity).map(({ product, quantity, status }) => <div className="report-stock-alert" key={product.id}><ProductThumbnail imageUrl={product.imageUrl} className="movement-history-thumbnail" /><div><strong>{product.name}</strong><small>{status === "out" ? "Stokta yok" : `Kritik seviye \u00b7 minimum ${movementQuantityFormatter.format(product.minimumStock)} ${product.unit}`}</small></div><b>{movementQuantityFormatter.format(quantity)} {product.unit}</b></div>)}</div> : <div className="overview-empty report-stock-ok">Tüm ürünler minimum stok seviyesinin üzerinde.</div>}</article>
+            </section>
           </>}
 
           {currentPage === "products" && <section className="catalog-panel">
