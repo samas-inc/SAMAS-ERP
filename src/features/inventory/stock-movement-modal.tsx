@@ -15,6 +15,7 @@ type StockMovementModalProps = {
   date: string;
   note: string;
   error: string;
+  isSaving: boolean;
   isDeleting: boolean;
   bulkLines: BulkMovementLine[];
   onProductChange: (value: string) => void;
@@ -29,16 +30,16 @@ type StockMovementModalProps = {
 };
 
 export function StockMovementModal({
-  mode, products, productId, type, quantity, date, note, error, isDeleting, bulkLines,
+  mode, products, productId, type, quantity, date, note, error, isSaving, isDeleting, bulkLines,
   onProductChange, onTypeChange, onQuantityChange, onDateChange, onNoteChange,
   onBulkLinesChange, onSubmit, onDelete, onClose,
 }: StockMovementModalProps) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const title = mode === "bulk" ? "Toplu hareket" : mode === "edit" ? confirmingDelete ? "Hareketi sil" : "Hareketi düzenle" : mode === "in" ? "Giriş" : "Çıkış";
 
-  return <ModalBackdrop onClose={() => { if (!isDeleting) onClose(); }}>
+  return <ModalBackdrop onClose={() => { if (!isSaving && !isDeleting) onClose(); }}>
     <section className="product-modal movement-modal" role="dialog" aria-modal="true" aria-labelledby="movement-modal-title">
-      <div className="modal-header"><div><span className="modal-icon"><ClipboardList size={19} /></span><div><h2 id="movement-modal-title">{title}</h2></div></div><button type="button" className="icon-button" onClick={onClose} disabled={isDeleting} aria-label="Pencereyi kapat"><X size={19} /></button></div>
+      <div className="modal-header"><div><span className="modal-icon"><ClipboardList size={19} /></span><div><h2 id="movement-modal-title">{title}</h2></div></div><button type="button" className="icon-button" onClick={onClose} disabled={isSaving || isDeleting} aria-label="Pencereyi kapat"><X size={19} /></button></div>
       <form className="product-form movement-form" onSubmit={(event) => { if (confirmingDelete) event.preventDefault(); else onSubmit(event); }}>
         {mode === "bulk" ? <>
           <div className="bulk-movement-list">{bulkLines.map((line, index) => <div className="bulk-movement-row" key={index}>
@@ -63,8 +64,8 @@ export function StockMovementModal({
           <div className="movement-delete-actions form-footer"><button type="button" className="secondary-button" onClick={() => setConfirmingDelete(false)} disabled={isDeleting}>Vazgeç</button><button type="button" className="danger-button" onClick={onDelete} disabled={isDeleting}>{isDeleting ? "Siliniyor..." : "Hareketi sil"}</button></div>
         </div> : mode === "edit" ? <div className="movement-edit-footer form-footer">
           <button type="button" className="danger-button movement-delete-trigger" onClick={() => setConfirmingDelete(true)} disabled={isDeleting}><Trash2 size={13} /> Sil</button>
-          <div><button type="button" className="secondary-button" onClick={onClose} disabled={isDeleting}>Vazgeç</button><button type="submit" className="primary-button">Kaydet</button></div>
-        </div> : <div className="form-footer"><div><button type="button" className="secondary-button" onClick={onClose}>Vazgeç</button><button type="submit" className="primary-button">Kaydet</button></div></div>}
+          <div><button type="button" className="secondary-button" onClick={onClose} disabled={isDeleting || isSaving}>Vazgeç</button><button type="submit" className="primary-button" disabled={isSaving}>{isSaving ? "Kaydediliyor..." : "Kaydet"}</button></div>
+        </div> : <div className="form-footer"><div><button type="button" className="secondary-button" onClick={onClose} disabled={isSaving}>Vazgeç</button><button type="submit" className="primary-button" disabled={isSaving}>{isSaving ? "Kaydediliyor..." : "Kaydet"}</button></div></div>}
       </form>
     </section>
   </ModalBackdrop>;

@@ -114,6 +114,8 @@ export default function ProductCatalog() {
   const [movementNote, setMovementNote] = useState("");
   const [bulkLines, setBulkLines] = useState<BulkMovementLine[]>([]);
   const [movementError, setMovementError] = useState("");
+  const [isSavingMovement, setIsSavingMovement] = useState(false);
+  const movementSaveInFlight = useRef(false);
   const [isDeletingMovement, setIsDeletingMovement] = useState(false);
   const [adjustingStock, setAdjustingStock] = useState<StockLevel | null>(null);
   const [stockTargetQuantity, setStockTargetQuantity] = useState("");
@@ -419,6 +421,9 @@ export default function ProductCatalog() {
   }
 
   async function saveMovements(next: StockMovement[], edit = false) {
+    if (movementSaveInFlight.current) return;
+    movementSaveInFlight.current = true;
+    setIsSavingMovement(true);
     try {
       if (edit) await updateMovement(next[0]);
       else await addMovements(next);
@@ -426,6 +431,7 @@ export default function ProductCatalog() {
       setEditingMovementId("");
       setMovementError("");
     } catch (error) { setMovementError(getErrorMessage(error)); }
+    finally { movementSaveInFlight.current = false; setIsSavingMovement(false); }
   }
 
   async function deleteEditingMovement() {
@@ -1133,6 +1139,7 @@ export default function ProductCatalog() {
         date={movementDate}
         note={movementNote}
         error={movementError}
+        isSaving={isSavingMovement}
         isDeleting={isDeletingMovement}
         bulkLines={bulkLines}
         onProductChange={setMovementProductId}
