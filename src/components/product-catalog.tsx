@@ -91,6 +91,8 @@ export default function ProductCatalog() {
   const [error, setError] = useState("");
   const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
+  const [mailNotice, setMailNotice] = useState<{ subject: string; from: string } | null>(null);
+  const mailNoticeTimer = useRef<number | null>(null);
   const [scanFeedback, setScanFeedback] = useState<{ message: string; kind: "success" | "error" } | null>(null);
   const scanFeedbackTimer = useRef<number | null>(null);
   const scanQueue = useRef<Promise<void>>(Promise.resolve());
@@ -253,6 +255,38 @@ export default function ProductCatalog() {
 
   useEffect(() => () => {
     if (scanFeedbackTimer.current !== null) window.clearTimeout(scanFeedbackTimer.current);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let initialized = false;
+    let lastUid = 0;
+    try { lastUid = Number(window.localStorage.getItem("samas-mail-last-uid") || 0); } catch { /* Storage may be disabled. */ }
+    const checkMailbox = async () => {
+      try {
+        const response = await fetch("/api/email/notifications", { cache: "no-store" });
+        if (!response.ok) return;
+        const data = await response.json() as { messages?: { uid: number; subject: string; from: string }[] };
+        if (!active) return;
+        if (!data.messages?.length) { initialized = true; return; }
+        const newestUid = Math.max(...data.messages.map((message) => message.uid));
+        if (initialized && newestUid > lastUid) {
+          const incoming = data.messages.filter((message) => message.uid > lastUid).sort((a, b) => a.uid - b.uid);
+          const latest = incoming.at(-1);
+          if (latest) {
+            setMailNotice({ subject: latest.subject, from: latest.from });
+            if (mailNoticeTimer.current !== null) window.clearTimeout(mailNoticeTimer.current);
+            mailNoticeTimer.current = window.setTimeout(() => setMailNotice(null), 10_000);
+          }
+        }
+        lastUid = Math.max(lastUid, newestUid);
+        initialized = true;
+        try { window.localStorage.setItem("samas-mail-last-uid", String(lastUid)); } catch { /* The in-memory cursor still works. */ }
+      } catch { /* A temporary mailbox or network issue is retried on the next poll. */ }
+    };
+    void checkMailbox();
+    const timer = window.setInterval(checkMailbox, 30_000);
+    return () => { active = false; window.clearInterval(timer); if (mailNoticeTimer.current !== null) window.clearTimeout(mailNoticeTimer.current); };
   }, []);
 
   useEffect(() => {
@@ -747,6 +781,7 @@ export default function ProductCatalog() {
       </aside>
 
       <section className="main-panel">
+        {mailNotice && <div className="scanner-feedback success" role="status" aria-live="polite"><strong>Yeni e-posta</strong>: {mailNotice.from} — {mailNotice.subject}<button type="button" aria-label="Bildirimi kapat" onClick={() => setMailNotice(null)}>×</button></div>}
         {scanFeedback && <div className={`scanner-feedback ${scanFeedback.kind}`} role={scanFeedback.kind === "error" ? "alert" : "status"}>{scanFeedback.message}</div>}
         <div className="page-content" id={currentPage}>
           <div className={`page-heading ${currentPage === "loona" ? "loona-page-heading" : ""}`}>
