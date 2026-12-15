@@ -410,6 +410,38 @@ h1, h2 { font-family: var(--font-heading); }
 .loona-home-card small { color: #9298ab; font-size: 12px; line-height: 1.45; }
 .loona-list-icon { font-size: 23px; line-height: 1; }
 .loona-activity,.loona-panel { min-width: 0; margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: linear-gradient(145deg,rgb(28 31 46 / 70%),rgb(17 19 30 / 78%)); }
+.loona-mailbox-heading h2 { display:flex; align-items:center; gap:8px; }
+.loona-mail-list { display:grid; }
+.loona-mail-row { display:flex; align-items:center; justify-content:space-between; gap:14px; width:100%; min-width:0; padding:12px 2px; color:#c9cad6; text-align:left; background:transparent; border:0; border-top:1px solid var(--line); cursor:pointer; }
+.loona-mail-row:hover { background:rgb(255 255 255 / 3%); }
+.loona-mail-row.is-unread .loona-mail-row-main > strong { color:#fff; }
+.loona-mail-row-main { display:grid; gap:4px; min-width:0; }
+.loona-mail-row-main strong,.loona-mail-row-main small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.loona-mail-row-main strong { font-size:12px; font-weight:600; }
+.loona-mail-row-main small,.loona-mail-row time,.loona-mail-pagination > span { color:#9298ab; font-size:11px; }
+.loona-mail-pagination { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:10px; }
+.loona-mail-message { padding-top:12px; border-top:1px solid var(--line); }
+.loona-mail-message h3 { margin:0 0 10px; color:#f3f1fb; font-size:16px; overflow-wrap:anywhere; }
+.loona-mail-meta { display:grid; gap:5px; color:#aeb1c2; font-size:11px; }
+.loona-mail-message pre { max-height:480px; margin:16px 0 0; padding:14px; overflow:auto; color:#d5d5e0; background:rgb(8 10 17 / 52%); border:1px solid var(--line); border-radius:9px; font-family:inherit; font-size:12px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; }
+.loona-mail-html { max-height:560px; margin-top:16px; padding:16px; overflow:auto; color:#202124; background:#fff; border:1px solid var(--line); border-radius:9px; font:13px/1.55 Arial,sans-serif; overflow-wrap:anywhere; }
+.loona-mail-html img { max-width:100%; height:auto; }
+.loona-mail-html table { max-width:100%; }
+.loona-mail-html a { color:#175ea8; }
+.loona-mail-attachments { margin-top:14px; }
+.loona-mail-attachments h4 { margin:0 0 8px; color:#c8cad6; font-size:12px; }
+.loona-mail-attachments > div { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
+.loona-mail-attachments figure { min-width:0; margin:0; padding:8px; border:1px solid var(--line); border-radius:9px; background:rgb(8 10 17 / 35%); }
+.loona-mail-attachments img { display:block; width:100%; max-height:220px; object-fit:contain; }
+.loona-mail-attachments figcaption { margin-top:6px; color:#aeb1c2; font-size:10px; overflow-wrap:anywhere; }
+.loona-mail-image-note { margin:12px 0 0!important; color:#aeb1c2!important; font-size:11px!important; }
+.loona-mail-sent { margin:12px 0 0!important; color:#8fdbb3!important; font-size:12px!important; }
+.loona-mail-reply { display:grid; gap:9px; margin-top:14px; padding:14px; border:1px solid var(--line); border-radius:10px; background:rgb(8 10 17 / 35%); }
+.loona-mail-reply label { color:#c8cad6; font-size:12px; font-weight:600; }
+.loona-mail-reply textarea { width:100%; min-height:120px; resize:vertical; padding:11px 12px; color:#eeedf8; background:#0d0f18; border:1px solid #35384a; border-radius:8px; font-family:inherit; font-size:13px; line-height:1.55; }
+.loona-mail-reply > div { display:flex; justify-content:flex-end; gap:8px; }
+.loona-mail-reply-button { margin-top:14px; }
+.loona-mailbox-error { color:#ffb1ad!important; }
 .loona-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .loona-section-heading h2,.loona-panel h2 { margin: 0; color: #eeedf8; font-size: 16px; }
 .loona-section-heading p,.loona-panel > p { margin: 5px 0 0; color: #9298ab; font-size: 12px; line-height: 1.5; }

@@ -17,15 +17,20 @@
   "dependencies": {
     "imapflow": "^2.12.4",
     "lucide-react": "^1.88.0",
+    "mailparser": "^3.15.5",
     "next": "16.5.0",
+    "nodemailer": "^10.6.7",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "sanitize-html": "^2.18.2"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",
     "@types/node": "^20",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/sanitize-html": "^2.16.2",
     "eslint": "^10",
     "eslint-config-next": "16.5.0",
     "typescript": "^5",

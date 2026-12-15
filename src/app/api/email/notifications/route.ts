@@ -1,8 +1,68 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ImapFlow } from "imapflow";
-import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
+import { simpleParser, type ParsedMail } from "mailparser";
+import { randomUUID } from "node:crypto";
+import nodemailer from "nodemailer";
+import sanitizeHtml from "sanitize-html";
+import { isSameOriginRequest, SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 
-type MailNotification = { uid: number; subject: string; from: string; date: string };
+type MailSummary = { uid: number; subject: string; from: string; date: string; unread: boolean };
+type MailImage = { name: string; url: string };
+
+function cleanEmailHtml(value: string) {
+  return sanitizeHtml(value, {
+    allowedTags: [...sanitizeHtml.defaults.allowedTags, "img", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "h1", "h2", "h3", "h4", "hr"],
+    allowedAttributes: {
+      a: ["href", "name", "target", "title"],
+      img: ["src", "alt", "title", "width", "height"],
+      td: ["colspan", "rowspan", "width", "align"],
+      th: ["colspan", "rowspan", "width", "align"],
+      table: ["width", "border", "cellpadding", "cellspacing", "align"],
+      "*": ["align", "dir", "lang"],
+    },
+    allowedSchemes: ["http", "https", "mailto"],
+    transformTags: { a: sanitizeHtml.simpleTransform("a", { target: "_blank", rel: "noopener noreferrer" }, true) },
+  });
+}
+
+function htmlEscape(value: string) {
+  return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
+}
+
+function plainTextEmailHtml(value: string) {
+  return value.slice(0, 50_000).split(/\r?\n/).map((line) => {
+    const imageUrl = line.trim();
+    if (/^https?:\/\/\S+\.(?:png|jpe?g|gif|webp|avif|bmp)(?:[?#]\S*)?$/i.test(imageUrl)) {
+      return `<p><img src="${htmlEscape(imageUrl)}" alt="E-postadaki görsel" style="max-width:100%;height:auto"></p>`;
+    }
+    return `<p>${htmlEscape(line) || "&nbsp;"}</p>`;
+  }).join("");
+}
+
+function safeEmailContent(parsed: ParsedMail) {
+  const images: MailImage[] = [];
+  const cidImages: { placeholder: string; dataUrl: string }[] = [];
+  let source = typeof parsed.html === "string" ? parsed.html.slice(0, 200_000) : plainTextEmailHtml(parsed.text || "E-posta metni gösterilemiyor.");
+  let totalImageBytes = 0;
+  for (const attachment of parsed.attachments) {
+    const contentType = attachment.contentType.toLowerCase();
+    const safeRaster = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp"].includes(contentType);
+    if (!safeRaster || attachment.content.length > 3_000_000 || totalImageBytes + attachment.content.length > 6_000_000 || images.length >= 8) continue;
+    totalImageBytes += attachment.content.length;
+    const dataUrl = `data:${contentType};base64,${attachment.content.toString("base64")}`;
+    if (attachment.cid) {
+      const placeholder = `https://mail-inline.invalid/${randomUUID()}`;
+      const escapedCid = attachment.cid.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      source = source.replace(new RegExp(`cid:${escapedCid}`, "gi"), placeholder);
+      cidImages.push({ placeholder, dataUrl });
+    } else if (!attachment.related || attachment.contentDisposition === "attachment") {
+      images.push({ name: attachment.filename || "E-posta görseli", url: dataUrl });
+    }
+  }
+  let html = cleanEmailHtml(source);
+  for (const image of cidImages) html = html.replaceAll(image.placeholder, image.dataUrl);
+  return { html, images };
+}
 
 export async function GET(request: NextRequest) {
   if (!verifySessionToken(request.cookies.get(SESSION_COOKIE_NAME)?.value)) {
@@ -14,6 +74,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "E-posta hesabÄ± sunucuya yapÄ±landÄ±rÄ±lmamÄ±ÅŸ." }, { status: 503 });
   }
 
+  const requestedUid = Number(request.nextUrl.searchParams.get("uid"));
+  const offset = Math.max(0, Math.min(100_000, Number(request.nextUrl.searchParams.get("offset")) || 0));
   const client = new ImapFlow({
     host: EMAIL_IMAP_HOST,
     port: Number(process.env.EMAIL_IMAP_PORT || 993),
@@ -27,21 +89,48 @@ export async function GET(request: NextRequest) {
     const lock = await client.getMailboxLock("INBOX");
     try {
       const mailbox = client.mailbox;
-      const exists = mailbox && typeof mailbox === "object" && "exists" in mailbox ? Number(mailbox.exists) : 0;
-      if (!exists) return NextResponse.json({ messages: [] }, { headers: { "Cache-Control": "no-store" } });
-      const start = Math.max(1, exists - 4);
-      const messages: MailNotification[] = [];
-      for await (const message of client.fetch(`${start}:*`, { uid: true, envelope: true, internalDate: true })) {
-        const from = message.envelope?.from?.[0];
-        const mailboxName = from?.name?.trim();
-        messages.push({
-          uid: message.uid,
-          subject: message.envelope?.subject?.trim() || "(Konu yok)",
-          from: mailboxName || from?.address || "Bilinmeyen gÃ¶nderen",
-          date: new Date(message.internalDate || message.envelope?.date || Date.now()).toISOString(),
-        });
+      const exists = mailbox ? mailbox.exists : 0;
+      if (requestedUid > 0) {
+        const message = await client.fetchOne(String(requestedUid), { uid: true, envelope: true, internalDate: true, source: true }, { uid: true });
+        if (!message || !message.source) return NextResponse.json({ error: "E-posta bulunamadÄ±." }, { status: 404 });
+        const parsed = await simpleParser(message.source, { keepCidLinks: true });
+        const safeContent = safeEmailContent(parsed);
+        const from = parsed.from?.text || "Bilinmeyen gÃ¶nderen";
+        const date = new Date(message.internalDate || parsed.date || Date.now()).toISOString();
+        return NextResponse.json({
+          message: {
+            uid: message.uid,
+            subject: parsed.subject || "(Konu yok)",
+            from,
+            to: (Array.isArray(parsed.to) ? parsed.to.map((address) => address.text).join(", ") : parsed.to?.text) || EMAIL_IMAP_USER,
+            date,
+            body: (parsed.text || "E-posta metni gÃ¶sterilemiyor.").slice(0, 50_000),
+            html: safeContent.html,
+            images: safeContent.images,
+            imageNotice: safeContent.images.length > 0 || parsed.attachments.some((attachment) => attachment.contentType.startsWith("image/")) || (typeof parsed.html === "string" && /<img\b/i.test(parsed.html)) || (typeof parsed.text === "string" && /^https?:\/\/\S+\.(?:png|jpe?g|gif|webp|avif|bmp)(?:[?#]\S*)?$/im.test(parsed.text)),
+          },
+        }, { headers: { "Cache-Control": "no-store" } });
       }
-      return NextResponse.json({ messages }, { headers: { "Cache-Control": "no-store" } });
+
+      const pageSize = 20;
+      const end = Math.max(0, exists - offset);
+      const start = Math.max(1, end - pageSize + 1);
+      const messages: MailSummary[] = [];
+      if (end >= start) {
+        for await (const message of client.fetch(`${start}:${end}`, { uid: true, envelope: true, internalDate: true, flags: true })) {
+          const from = message.envelope?.from?.[0];
+          messages.push({
+            uid: message.uid,
+            subject: message.envelope?.subject?.trim() || "(Konu yok)",
+            from: from?.name?.trim() || from?.address || "Bilinmeyen gÃ¶nderen",
+            date: new Date(message.internalDate || message.envelope?.date || Date.now()).toISOString(),
+            unread: !message.flags?.has("\\Seen"),
+          });
+        }
+      }
+      messages.sort((a, b) => b.uid - a.uid);
+      const total = exists;
+      return NextResponse.json({ messages, total, offset, hasMore: start > 1 }, { headers: { "Cache-Control": "no-store" } });
     } finally {
       lock.release();
     }
@@ -50,5 +139,80 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Gelen e-postalar ÅŸu anda kontrol edilemiyor." }, { status: 502 });
   } finally {
     if (client.usable) await client.logout().catch(() => undefined);
+  }
+}
+
+export async function POST(request: NextRequest) {
+  if (!verifySessionToken(request.cookies.get(SESSION_COOKIE_NAME)?.value)) {
+    return NextResponse.json({ error: "Oturum aÃ§manÄ±z gerekiyor." }, { status: 401 });
+  }
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Ä°stek kaynaÄŸÄ± geÃ§ersiz." }, { status: 403 });
+
+  const { EMAIL_IMAP_HOST, EMAIL_IMAP_USER, EMAIL_IMAP_PASSWORD, EMAIL_SMTP_HOST, EMAIL_SMTP_USER, EMAIL_SMTP_PASSWORD } = process.env;
+  if (!EMAIL_IMAP_HOST || !EMAIL_IMAP_USER || !EMAIL_IMAP_PASSWORD || !EMAIL_SMTP_HOST || !EMAIL_SMTP_USER || !EMAIL_SMTP_PASSWORD) {
+    return NextResponse.json({ error: "E-posta gÃ¶nderim ayarlarÄ± sunucuda tamamlanmamÄ±ÅŸ." }, { status: 503 });
+  }
+
+  let payload: { uid?: unknown; body?: unknown };
+  try { payload = await request.json() as typeof payload; }
+  catch { return NextResponse.json({ error: "YanÄ±t metni okunamadÄ±." }, { status: 400 }); }
+  const uid = Number(payload.uid);
+  const body = typeof payload.body === "string" ? payload.body.trim() : "";
+  if (!Number.isSafeInteger(uid) || uid <= 0 || !body || body.length > 20_000) {
+    return NextResponse.json({ error: "GeÃ§erli bir e-posta ve en fazla 20.000 karakterlik yanÄ±t yazÄ±n." }, { status: 400 });
+  }
+
+  const imap = new ImapFlow({ host: EMAIL_IMAP_HOST, port: Number(process.env.EMAIL_IMAP_PORT || 993), secure: true, auth: { user: EMAIL_IMAP_USER, pass: EMAIL_IMAP_PASSWORD }, logger: false });
+  let smtp: ReturnType<typeof nodemailer.createTransport> | null = null;
+  try {
+    await imap.connect();
+    const lock = await imap.getMailboxLock("INBOX");
+    let recipient = "";
+    let subject = "";
+    let inReplyTo: string | undefined;
+    let references: string | string[] | undefined;
+    let originalHtml = "";
+    let originalText = "";
+    try {
+      const original = await imap.fetchOne(String(uid), { uid: true, envelope: true, source: true }, { uid: true });
+      if (!original || !original.source) return NextResponse.json({ error: "YanÄ±tlanacak e-posta bulunamadÄ±." }, { status: 404 });
+      const parsed = await simpleParser(original.source, { keepCidLinks: true });
+      recipient = parsed.replyTo?.value[0]?.address || parsed.from?.value[0]?.address || "";
+      subject = parsed.subject || "(Konu yok)";
+      inReplyTo = parsed.messageId;
+      references = parsed.references;
+      originalText = (parsed.text || "").slice(0, 30_000);
+      originalHtml = safeEmailContent(parsed).html;
+    } finally {
+      lock.release();
+    }
+    if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+      return NextResponse.json({ error: "Bu e-postada yanÄ±tlanabilecek bir adres bulunamadÄ±." }, { status: 422 });
+    }
+
+    smtp = nodemailer.createTransport({
+      host: EMAIL_SMTP_HOST,
+      port: Number(process.env.EMAIL_SMTP_PORT || 465),
+      secure: process.env.EMAIL_SMTP_SECURE !== "false",
+      auth: { user: EMAIL_SMTP_USER, pass: EMAIL_SMTP_PASSWORD },
+    });
+    const replySubject = /^re\s*:/i.test(subject) ? subject : `Re: ${subject}`;
+    const quotedText = `<blockquote style="margin:24px 0 0;padding:12px 16px;border-left:3px solid #9ca3af;color:#52525b">${originalHtml}</blockquote>`;
+    await smtp.sendMail({
+      from: EMAIL_SMTP_USER,
+      to: recipient,
+      subject: replySubject,
+      text: `${body}\n\n--- Orijinal ileti ---\n${originalText}`,
+      html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#202124">${body.split(/\r?\n/).map(htmlEscape).join("<br>")}<br><br>${quotedText}</div>`,
+      inReplyTo,
+      references: references ? (Array.isArray(references) ? references : [references]).concat(inReplyTo || []) : inReplyTo,
+    });
+    return NextResponse.json({ sent: true, recipient }, { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    console.error("Email reply failed", error instanceof Error ? (error as NodeJS.ErrnoException).code || error.name : "unknown error");
+    return NextResponse.json({ error: "YanÄ±t gÃ¶nderilemedi. E-posta ayarlarÄ±nÄ± kontrol edin." }, { status: 502 });
+  } finally {
+    smtp?.close();
+    if (imap.usable) await imap.logout().catch(() => undefined);
   }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, Camera, Check, ChevronLeft, Download, ExternalLink, FileText, Plus, Search, Wrench, X } from "lucide-react";
+import { CalendarDays, Camera, Check, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Mail, Plus, RefreshCw, Search, Wrench, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { CSSProperties, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildLoonaWorkbook } from "@/features/loona/xlsx";
@@ -16,6 +16,8 @@ type CompanyGroup = { firmaGrubu: true; firmaKey: string; adSoyad: string; adet:
 type ListedRecord = Device | CompanyGroup;
 type RecordResult = { total: number; cardTotal: number; platformCounts: { label: string; count: number }[]; rows: ListedRecord[]; nextOffset: number | null };
 type Activity = { id: string; activity_type: string; customer_name: string; serial_number: string; platform_label: string; changed_fields: string; occurred_at: string };
+type MailItem = { uid: number; subject: string; from: string; date: string; unread: boolean };
+type MailDetails = MailItem & { to: string; body: string; html: string; images: { name: string; url: string }[]; imageNotice: boolean };
 type Report = { today: string; selectedYear: number | null; availableYears: number[]; updated: string; totals: { day: number; week: number; month: number; year: number }; platforms: { name: string; day: number; week: number; month: number; year: number; allTime: number }[]; trend: { key: string; count: number }[]; allTime: number; lifetimeTotal: number; records: { total: number }; service: { devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number }; externalService: { records: number; devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number } };
 type Draft = { adSoyad: string; telefon: string; adres: string; seriNo: string; platform: string; firmaAdi: string; email: string; siparisNo: string; siparisTarihi: string; gonderimTarihi: string; bildirilenArizalar: string; yapilanIslemler: string; servis: Service };
 type OcrWorker = { recognize(input: File | HTMLCanvasElement): Promise<{ data: { text: string } }>; setParameters(params: { tessedit_pageseg_mode: string }): Promise<void>; terminate(): Promise<void> };
@@ -338,6 +340,87 @@ function FaultEditor({ value, onChange }: { value: Fault[]; onChange(value: Faul
   })}</div><div className="loona-section-heading loona-operation-heading"><h4>Yapılan işlemler</h4></div>{(fault.islemler || []).map((operation, operationIndex) => <div className="loona-operation-row" key={`${fault.id}-${operationIndex}`}><div className="loona-operation-fields"><Field label={`İşlem ${operationIndex + 1}`} value={operation.islem} onChange={(v) => updateOperation(index, operationIndex, "islem", v)} multiline /><Field label="Değiştirilen parça" value={operation.parca} onChange={(v) => updateOperation(index, operationIndex, "parca", v)} multiline /><Field label="Test ve sonuç" value={operation.test} onChange={(v) => updateOperation(index, operationIndex, "test", v)} multiline /></div></div>)}<div className="loona-operation-add"><button className="loona-button loona-button-secondary" type="button" onClick={() => update(index, { islemler: [...(fault.islemler || []), { islem: "", parca: "", test: "" }] })}><Plus size={15} /> İşlem ekle</button></div></article>)}{!value.length && <p className="loona-muted">Bu kayda teknik servis bilgisi eklenmedi.</p>}</section>;
 }
 
+function LoonaMailbox() {
+  const [messages, setMessages] = useState<MailItem[]>([]);
+  const [selected, setSelected] = useState<MailDetails | null>(null);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [replyDraft, setReplyDraft] = useState("");
+  const [sentNotice, setSentNotice] = useState("");
+
+  const load = useCallback(async (nextOffset = offset) => {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/email/notifications?offset=${nextOffset}`, { cache: "no-store" });
+      const data = await response.json() as { messages?: MailItem[]; total?: number; error?: string };
+      if (!response.ok) throw new Error(data.error || "E-postalar yüklenemedi.");
+      setMessages(data.messages || []);
+      setTotal(data.total || 0);
+      setOffset(nextOffset);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "E-postalar yüklenemedi.");
+    } finally {
+      setBusy(false);
+    }
+  }, [offset]);
+
+  useEffect(() => { void load(0); }, [load]);
+
+  const openMessage = async (uid: number) => {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/email/notifications?uid=${uid}`, { cache: "no-store" });
+      const data = await response.json() as { message?: MailDetails; error?: string };
+      if (!response.ok || !data.message) throw new Error(data.error || "E-posta açılamadı.");
+      setSelected(data.message);
+      setReplyOpen(false);
+      setReplyDraft("");
+      setSentNotice("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "E-posta açılamadı.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendReply = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selected || !replyDraft.trim()) return;
+    setBusy(true);
+    setError("");
+    setSentNotice("");
+    try {
+      const response = await fetch("/api/email/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: selected.uid, body: replyDraft }) });
+      const data = await response.json() as { sent?: boolean; recipient?: string; error?: string };
+      if (!response.ok || !data.sent) throw new Error(data.error || "Yanıt gönderilemedi.");
+      setSentNotice(`Yanıt ${data.recipient} adresine gönderildi.`);
+      setReplyDraft("");
+      setReplyOpen(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Yanıt gönderilemedi.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dateLabel = (value: string) => new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
+  const unreadCount = messages.filter((message) => message.unread).length;
+
+  return <section className="loona-panel loona-mailbox">
+    <div className="loona-section-heading loona-mailbox-heading"><div><h2><Mail size={19} /> Gelen e-postalar</h2><p>{total} ileti{unreadCount > 0 ? ` · Bu sayfada ${unreadCount} okunmamış` : ""}</p></div><button className="loona-button loona-button-secondary" type="button" disabled={busy} onClick={() => { if (selected) { setSelected(null); return; } void load(offset); }}>{selected ? <><ChevronLeft size={15} /> Gelen kutusu</> : <><RefreshCw size={14} /> Yenile</>}</button></div>
+    {error && <p className="loona-mailbox-error" role="alert">{error}</p>}
+    {selected ? <article className="loona-mail-message"><h3>{selected.subject}</h3><div className="loona-mail-meta"><span><strong>Kimden:</strong> {selected.from}</span><span><strong>Kime:</strong> {selected.to}</span><time>{dateLabel(selected.date)}</time></div>{selected.imageNotice && <p className="loona-mail-image-note">E-postadaki URL görselleri ve ekli resimler burada görüntülenir.</p>}{selected.html ? <div className="loona-mail-html" dangerouslySetInnerHTML={{ __html: selected.html }} /> : <pre>{selected.body}</pre>}{selected.images.length > 0 && <div className="loona-mail-attachments"><h4>Ekli görseller</h4><div>{selected.images.map((image, index) => <figure key={`${image.name}-${index}`}><img src={image.url} alt={image.name} /><figcaption>{image.name}</figcaption></figure>)}</div></div>}{sentNotice && <p className="loona-mail-sent" role="status">{sentNotice}</p>}{replyOpen ? <form className="loona-mail-reply" onSubmit={sendReply}><label htmlFor="loona-mail-reply-text">Yanıtınız</label><textarea id="loona-mail-reply-text" value={replyDraft} onChange={(event) => setReplyDraft(event.target.value)} maxLength={20_000} rows={6} placeholder="Yanıtınızı yazın…" required /><div><button className="loona-button loona-button-secondary" type="button" disabled={busy} onClick={() => setReplyOpen(false)}>Vazgeç</button><button className="loona-button loona-button-primary" type="submit" disabled={busy || !replyDraft.trim()}>{busy ? "Gönderiliyor…" : "Yanıtı gönder"}</button></div></form> : <button className="loona-button loona-button-primary loona-mail-reply-button" type="button" onClick={() => setReplyOpen(true)}><Mail size={15} /> Yanıtla</button>}</article> : <>
+      {messages.length ? <div className="loona-mail-list">{messages.map((message) => <button className={`loona-mail-row${message.unread ? " is-unread" : ""}`} key={message.uid} type="button" disabled={busy} onClick={() => void openMessage(message.uid)}><span className="loona-mail-row-main"><strong>{message.subject}</strong><small>{message.from}</small></span><time>{dateLabel(message.date)}</time></button>)}</div> : !busy && !error ? <p className="loona-muted">Gelen kutusunda ileti yok.</p> : null}
+      <div className="loona-mail-pagination"><button className="loona-button loona-button-secondary" type="button" disabled={busy || offset === 0} onClick={() => void load(Math.max(0, offset - 20))}><ChevronLeft size={15} /> Daha yeni</button><span>{total ? `${offset + 1}–${Math.min(offset + messages.length, total)} / ${total}` : ""}</span><button className="loona-button loona-button-secondary" type="button" disabled={busy || offset + 20 >= total} onClick={() => void load(offset + 20)}>Daha eski <ChevronRight size={15} /></button></div>
+    </>}
+  </section>;
+}
+
 export function LoonaApp() {
   const [page, setPage] = useState<Page>("home");
   const [activity, setActivity] = useState<Activity[]>([]);
@@ -544,7 +627,7 @@ export function LoonaApp() {
   if (selected && !servicePdfFaults.length && hasService(selected)) servicePdfFaults.push({ key: "record:__service__", visitId: "", faultId: "__service__", title: "Teknik servis ? Genel rapor", summary: selected.bildirilenArizalar || "Servis ?zeti" });
 
   return <main className="loona-app">
-    {page === "home" && <><header className="loona-home-header"><img src="/loona-logo.png" alt="Loona" /><span>Loona Robot Köpek · Takip</span></header><section className="loona-home-cards" aria-label="Loona işlemleri"><HomeCard icon={<Plus />} title="Yeni Oluştur" detail="Müşteri ve seri numarası kaydet" onClick={() => { setDraft(blankDraft()); navigate("create"); }} /><HomeCard icon={<Search />} title="Sorgula" detail="Mevcut müşteri kayıtlarını sorgula" onClick={() => navigate("search")} /><HomeCard icon={<span className="loona-list-icon">☷</span>} title="Tüm Kayıtlar" detail="Kayıtlı tüm müşterileri görüntüle" onClick={() => navigate("all")} /><HomeCard icon={<Wrench />} title="Teknik Servis" detail="Servis işlemi bulunan kayıtları görüntüle" onClick={() => navigate("service")} /><HomeCard icon={<span className="loona-list-icon">▥</span>} title="Durum Raporu" detail="Loona satış ve gönderim istatistikleri" onClick={() => navigate("report")} /></section><section className="loona-activity"><div className="loona-section-heading"><div><h2>Hareketler</h2><p>Yeni kayıtlar, güncellemeler ve teknik servis başvuruları</p></div></div>{activityError ? <p className="loona-muted">Hareketler şu anda yüklenemiyor.</p> : activity.length ? <div className="loona-activity-list">{activity.map((item) => { const changes = activityChanges(item.changed_fields); return <article key={item.id}><time>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.occurred_at))}</time><span>{activityLabel(item.activity_type)}</span><div className="loona-activity-person"><strong>{item.customer_name || "İsimsiz kayıt"}</strong><small>{item.serial_number || "Seri numarası belirtilmemiş"}</small><small className="loona-activity-platform">{item.platform_label || "Platform belirtilmemiş"}</small></div>{changes.length > 0 && <small className="loona-activity-changes">Düzenlenen: {changes.join(", ")}</small>}</article>; })}</div> : <p className="loona-muted">Henüz hareket yok.</p>}</section></>}
+    {page === "home" && <><header className="loona-home-header"><img src="/loona-logo.png" alt="Loona" /><span>Loona Robot Köpek · Takip</span></header><section className="loona-home-cards" aria-label="Loona işlemleri"><HomeCard icon={<Plus />} title="Yeni Oluştur" detail="Müşteri ve seri numarası kaydet" onClick={() => { setDraft(blankDraft()); navigate("create"); }} /><HomeCard icon={<Search />} title="Sorgula" detail="Mevcut müşteri kayıtlarını sorgula" onClick={() => navigate("search")} /><HomeCard icon={<span className="loona-list-icon">☷</span>} title="Tüm Kayıtlar" detail="Kayıtlı tüm müşterileri görüntüle" onClick={() => navigate("all")} /><HomeCard icon={<Wrench />} title="Teknik Servis" detail="Servis işlemi bulunan kayıtları görüntüle" onClick={() => navigate("service")} /><HomeCard icon={<span className="loona-list-icon">▥</span>} title="Durum Raporu" detail="Loona satış ve gönderim istatistikleri" onClick={() => navigate("report")} /></section><LoonaMailbox /><section className="loona-activity"><div className="loona-section-heading"><div><h2>Hareketler</h2><p>Yeni kayıtlar, güncellemeler ve teknik servis başvuruları</p></div></div>{activityError ? <p className="loona-muted">Hareketler şu anda yüklenemiyor.</p> : activity.length ? <div className="loona-activity-list">{activity.map((item) => { const changes = activityChanges(item.changed_fields); return <article key={item.id}><time>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.occurred_at))}</time><span>{activityLabel(item.activity_type)}</span><div className="loona-activity-person"><strong>{item.customer_name || "İsimsiz kayıt"}</strong><small>{item.serial_number || "Seri numarası belirtilmemiş"}</small><small className="loona-activity-platform">{item.platform_label || "Platform belirtilmemiş"}</small></div>{changes.length > 0 && <small className="loona-activity-changes">Düzenlenen: {changes.join(", ")}</small>}</article>; })}</div> : <p className="loona-muted">Henüz hareket yok.</p>}</section></>}
 
     {page === "create" && <>{nav("Yeni kayıt")}<PageHeading title="Yeni Kayıt Oluştur" detail="Müşteri ve cihaz bilgilerini girerek yeni kayıt oluşturun." /><InlineNotice message={message} error={error} /><form className="loona-form loona-panel" onSubmit={submitRecord}><RecordFields value={draft} onChange={setDraft} />{draft.platform === "Kurumsal" && <section className="loona-bulk-serials"><div className="loona-section-heading"><div><h3>Cihaz seri numaraları</h3><p>Her cihazı kamerayla okutabilir veya numarayı yazabilirsin.</p></div><button className="loona-button loona-button-secondary" type="button" onClick={() => setBulkSerials((current) => [...current, { id: bulkSerialNextId.current++, value: "" }])}><Plus size={16} /> Satır ekle</button></div><div className="loona-bulk-serial-list">{bulkSerials.map((item, index) => <div className="loona-bulk-serial-row" key={item.id}><SerialField label={`Cihaz ${index + 1} · Seri Nu (S/N)`} value={item.value} onChange={(value) => setBulkSerials((current) => current.map((entry) => entry.id === item.id ? { ...entry, value } : entry))} /><button className="loona-icon-button" type="button" aria-label={`Cihaz ${index + 1} seri numarasını kaldır`} title="Satırı kaldır" onClick={() => setBulkSerials((current) => current.length === 1 ? [{ ...current[0], value: "" }] : current.filter((entry) => entry.id !== item.id))}><X size={16} /></button></div>)}</div></section>}<FaultEditor value={draft.servis.arizalar || []} onChange={(faults) => setDraft((current) => ({ ...current, servis: { ...current.servis, arizalar: faults } }))} /><div className="loona-form-actions"><button className="loona-button loona-button-primary" disabled={busy}><Plus size={16} /> {busy ? "Kaydediliyor…" : "Kaydı Oluştur"}</button></div></form></>}
 
