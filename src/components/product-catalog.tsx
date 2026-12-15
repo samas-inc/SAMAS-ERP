@@ -953,7 +953,13 @@ export default function ProductCatalog() {
               })}
             </section>
             <section className="report-detail-grid">
-              <article className="catalog-panel"><div className="catalog-heading"><div><h2>Kategori bazında stok</h2><p>Stok miktarı en yüksek kategoriler</p></div></div>{reportCategoryLevels.length ? <div className="category-report">{reportCategoryLevels.map((item) => <div className="category-report-row" key={item.category}><div><strong>{item.category}</strong><span>{item.products} ürün {"\u00b7"} {movementQuantityFormatter.format(item.quantity)} stok</span></div><div className="report-track"><i style={{ width: `${Math.max(item.quantity ? 4 : 0, item.share)}%` }} /></div></div>)}</div> : <div className="overview-empty">Henüz kategori raporu oluşturacak veri yok.</div>}</article>
+              <article className="catalog-panel"><div className="catalog-heading"><div><h2>Kategori bazında stok</h2><p>Stok miktarı en yüksek kategoriler</p></div></div>{reportCategoryLevels.length ? <div className="category-report">{reportCategoryLevels.map((item) => <div className="category-report-row" key={item.category}>
+                <div className="category-report-summary">
+                  <div className="category-report-label"><strong>{item.category}</strong><span>{item.products} ürün</span></div>
+                  <strong className="category-report-quantity">{movementQuantityFormatter.format(item.quantity)}<small>stok</small></strong>
+                </div>
+                <div className="category-report-track" role="progressbar" aria-label={`${item.category} stok payı`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.share)}><span style={{ width: `${Math.min(100, Math.max(0, item.share))}%` }} /></div>
+              </div>)}</div> : <div className="overview-empty">Henüz kategori raporu oluşturacak veri yok.</div>}</article>
               <article className="catalog-panel"><div className="catalog-heading"><div><h2>Stok uyarıları</h2><p>Minimum stok seviyesine göre</p></div><span className="table-count">{reportCriticalCount}</span></div>{reportStockLevels.filter((level) => level.status !== "normal").length ? <div className="report-stock-alerts">{reportStockLevels.filter((level) => level.status !== "normal").sort((a, b) => a.quantity - b.quantity).map(({ product, quantity, status }) => <div className="report-stock-alert" key={product.id}><ProductThumbnail imageUrl={product.imageUrl} className="movement-history-thumbnail" /><div><strong>{product.name}</strong><small>{status === "out" ? "Stokta yok" : `Kritik seviye \u00b7 minimum ${movementQuantityFormatter.format(product.minimumStock)} ${product.unit}`}</small></div><b>{movementQuantityFormatter.format(quantity)} {product.unit}</b></div>)}</div> : <div className="overview-empty report-stock-ok">Tüm ürünler minimum stok seviyesinin üzerinde.</div>}</article>
             </section>
           </>}
