@@ -16,7 +16,7 @@ type CompanyGroup = { firmaGrubu: true; firmaKey: string; adSoyad: string; adet:
 type ListedRecord = Device | CompanyGroup;
 type RecordResult = { total: number; cardTotal: number; platformCounts: { label: string; count: number }[]; rows: ListedRecord[]; nextOffset: number | null };
 type Activity = { id: string; activity_type: string; customer_name: string; serial_number: string; platform_label: string; changed_fields: string; occurred_at: string };
-type MailItem = { uid: number; subject: string; from: string; date: string; unread: boolean };
+type MailItem = { uid: number; subject: string; from: string; date: string; unread: boolean; answered: boolean };
 type MailDetails = MailItem & { to: string; body: string; html: string; images: { name: string; url: string }[]; imageNotice: boolean };
 type Report = { today: string; selectedYear: number | null; availableYears: number[]; updated: string; totals: { day: number; week: number; month: number; year: number }; platforms: { name: string; day: number; week: number; month: number; year: number; allTime: number }[]; trend: { key: string; count: number }[]; allTime: number; lifetimeTotal: number; records: { total: number }; service: { devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number }; externalService: { records: number; devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number } };
 type Draft = { adSoyad: string; telefon: string; adres: string; seriNo: string; platform: string; firmaAdi: string; email: string; siparisNo: string; siparisTarihi: string; gonderimTarihi: string; bildirilenArizalar: string; yapilanIslemler: string; servis: Service };
@@ -344,43 +344,66 @@ function LoonaMailbox() {
   const [messages, setMessages] = useState<MailItem[]>([]);
   const [selected, setSelected] = useState<MailDetails | null>(null);
   const [total, setTotal] = useState(0);
+  const [mailboxTotal, setMailboxTotal] = useState(0);
+  const [unreadTotal, setUnreadTotal] = useState(0);
+  const [answeredTotal, setAnsweredTotal] = useState(0);
   const [offset, setOffset] = useState(0);
+  const [filterUnread, setFilterUnread] = useState(false);
+  const [filterUnanswered, setFilterUnanswered] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyDraft, setReplyDraft] = useState("");
   const [sentNotice, setSentNotice] = useState("");
 
-  const load = useCallback(async (nextOffset = offset) => {
+  const load = useCallback(async (nextOffset: number) => {
     setBusy(true);
     setError("");
     try {
-      const response = await fetch(`/api/email/notifications?offset=${nextOffset}`, { cache: "no-store" });
-      const data = await response.json() as { messages?: MailItem[]; total?: number; error?: string };
+      const params = new URLSearchParams({
+        offset: String(nextOffset),
+        unread: String(filterUnread),
+        unanswered: String(filterUnanswered),
+      });
+      const response = await fetch("/api/email/notifications?" + params.toString(), { cache: "no-store" });
+      const data = await response.json() as {
+        messages?: MailItem[];
+        total?: number;
+        mailboxTotal?: number;
+        unreadTotal?: number;
+        answeredTotal?: number;
+        error?: string;
+      };
       if (!response.ok) throw new Error(data.error || "E-postalar yüklenemedi.");
       setMessages(data.messages || []);
       setTotal(data.total || 0);
+      setMailboxTotal(data.mailboxTotal || 0);
+      setUnreadTotal(data.unreadTotal || 0);
+      setAnsweredTotal(data.answeredTotal || 0);
       setOffset(nextOffset);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "E-postalar yüklenemedi.");
     } finally {
       setBusy(false);
     }
-  }, [offset]);
+  }, [filterUnread, filterUnanswered]);
 
   useEffect(() => { void load(0); }, [load]);
 
   const openMessage = async (uid: number) => {
+    const wasUnread = messages.some((message) => message.uid === uid && message.unread);
     setBusy(true);
     setError("");
     try {
-      const response = await fetch(`/api/email/notifications?uid=${uid}`, { cache: "no-store" });
+      const response = await fetch("/api/email/notifications?uid=" + uid, { cache: "no-store" });
       const data = await response.json() as { message?: MailDetails; error?: string };
       if (!response.ok || !data.message) throw new Error(data.error || "E-posta açılamadı.");
-      setSelected(data.message);
+      setSelected({ ...data.message, unread: false });
       setReplyOpen(false);
       setReplyDraft("");
       setSentNotice("");
+      const nextOffset = filterUnread && wasUnread ? Math.min(offset, Math.floor(Math.max(0, total - 2) / 20) * 20) : offset;
+      await load(nextOffset);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "E-posta açılamadı.");
     } finally {
@@ -391,16 +414,26 @@ function LoonaMailbox() {
   const sendReply = async (event: FormEvent) => {
     event.preventDefault();
     if (!selected || !replyDraft.trim()) return;
+    const removesFromFilter = filterUnanswered && !selected.answered;
     setBusy(true);
     setError("");
     setSentNotice("");
     try {
-      const response = await fetch("/api/email/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: selected.uid, body: replyDraft }) });
-      const data = await response.json() as { sent?: boolean; recipient?: string; error?: string };
+      const response = await fetch("/api/email/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: selected.uid, body: replyDraft }),
+      });
+      const data = await response.json() as { sent?: boolean; recipient?: string; answered?: boolean; error?: string };
       if (!response.ok || !data.sent) throw new Error(data.error || "Yanıt gönderilemedi.");
-      setSentNotice(`Yanıt ${data.recipient} adresine gönderildi.`);
+      setSelected((current) => current ? { ...current, answered: true } : current);
+      setSentNotice(data.answered === false
+        ? "Yanıt " + data.recipient + " adresine gönderildi; posta kutusu yanıt durumunu işaretleyemedi."
+        : "Yanıt " + data.recipient + " adresine gönderildi.");
       setReplyDraft("");
       setReplyOpen(false);
+      const nextOffset = removesFromFilter ? Math.min(offset, Math.floor(Math.max(0, total - 2) / 20) * 20) : offset;
+      await load(nextOffset);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Yanıt gönderilemedi.");
     } finally {
@@ -409,18 +442,98 @@ function LoonaMailbox() {
   };
 
   const dateLabel = (value: string) => new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
-  const unreadCount = messages.filter((message) => message.unread).length;
+  const closeMessage = () => { setSelected(null); setReplyOpen(false); setError(""); };
 
-  return <section className="loona-panel loona-mailbox">
-    <div className="loona-section-heading loona-mailbox-heading"><div><h2><Mail size={19} /> Gelen e-postalar</h2><p>{total} ileti{unreadCount > 0 ? ` · Bu sayfada ${unreadCount} okunmamış` : ""}</p></div><button className="loona-button loona-button-secondary" type="button" disabled={busy} onClick={() => { if (selected) { setSelected(null); return; } void load(offset); }}>{selected ? <><ChevronLeft size={15} /> Gelen kutusu</> : <><RefreshCw size={14} /> Yenile</>}</button></div>
-    {error && <p className="loona-mailbox-error" role="alert">{error}</p>}
-    {selected ? <article className="loona-mail-message"><h3>{selected.subject}</h3><div className="loona-mail-meta"><span><strong>Kimden:</strong> {selected.from}</span><span><strong>Kime:</strong> {selected.to}</span><time>{dateLabel(selected.date)}</time></div>{selected.imageNotice && <p className="loona-mail-image-note">E-postadaki URL görselleri ve ekli resimler burada görüntülenir.</p>}{selected.html ? <div className="loona-mail-html" dangerouslySetInnerHTML={{ __html: selected.html }} /> : <pre>{selected.body}</pre>}{selected.images.length > 0 && <div className="loona-mail-attachments"><h4>Ekli görseller</h4><div>{selected.images.map((image, index) => <figure key={`${image.name}-${index}`}><img src={image.url} alt={image.name} /><figcaption>{image.name}</figcaption></figure>)}</div></div>}{sentNotice && <p className="loona-mail-sent" role="status">{sentNotice}</p>}{replyOpen ? <form className="loona-mail-reply" onSubmit={sendReply}><label htmlFor="loona-mail-reply-text">Yanıtınız</label><textarea id="loona-mail-reply-text" value={replyDraft} onChange={(event) => setReplyDraft(event.target.value)} maxLength={20_000} rows={6} placeholder="Yanıtınızı yazın…" required /><div><button className="loona-button loona-button-secondary" type="button" disabled={busy} onClick={() => setReplyOpen(false)}>Vazgeç</button><button className="loona-button loona-button-primary" type="submit" disabled={busy || !replyDraft.trim()}>{busy ? "Gönderiliyor…" : "Yanıtı gönder"}</button></div></form> : <button className="loona-button loona-button-primary loona-mail-reply-button" type="button" onClick={() => setReplyOpen(true)}><Mail size={15} /> Yanıtla</button>}</article> : <>
-      {messages.length ? <div className="loona-mail-list">{messages.map((message) => <button className={`loona-mail-row${message.unread ? " is-unread" : ""}`} key={message.uid} type="button" disabled={busy} onClick={() => void openMessage(message.uid)}><span className="loona-mail-row-main"><strong>{message.subject}</strong><small>{message.from}</small></span><time>{dateLabel(message.date)}</time></button>)}</div> : !busy && !error ? <p className="loona-muted">Gelen kutusunda ileti yok.</p> : null}
-      <div className="loona-mail-pagination"><button className="loona-button loona-button-secondary" type="button" disabled={busy || offset === 0} onClick={() => void load(Math.max(0, offset - 20))}><ChevronLeft size={15} /> Daha yeni</button><span>{total ? `${offset + 1}–${Math.min(offset + messages.length, total)} / ${total}` : ""}</span><button className="loona-button loona-button-secondary" type="button" disabled={busy || offset + 20 >= total} onClick={() => void load(offset + 20)}>Daha eski <ChevronRight size={15} /></button></div>
-    </>}
-  </section>;
+  return <>
+    <section className="loona-panel loona-mailbox">
+      <div className="loona-section-heading loona-mailbox-heading">
+        <div>
+          <h2><Mail size={19} /> Gelen e-postalar</h2>
+          <p>{mailboxTotal} ileti · {unreadTotal} okunmamış · {answeredTotal} yanıtlandı</p>
+        </div>
+        <button className="loona-button loona-button-secondary" type="button" disabled={busy} onClick={() => void load(offset)}>
+          <RefreshCw size={14} /> Yenile
+        </button>
+      </div>
+      <div className="loona-mail-filters" aria-label="E-posta filtreleri">
+        <button className={!filterUnread && !filterUnanswered ? "is-active" : ""} type="button" aria-pressed={!filterUnread && !filterUnanswered} onClick={() => { setFilterUnread(false); setFilterUnanswered(false); setOffset(0); }}>Tümü</button>
+        <button className={filterUnread ? "is-active" : ""} type="button" aria-pressed={filterUnread} onClick={() => { setFilterUnread((current) => !current); setOffset(0); }}>Okunmamış ({unreadTotal})</button>
+        <button className={filterUnanswered ? "is-active" : ""} type="button" aria-pressed={filterUnanswered} onClick={() => { setFilterUnanswered((current) => !current); setOffset(0); }}>Yanıtlanmamış ({mailboxTotal - answeredTotal})</button>
+        {(filterUnread || filterUnanswered) && <span>{total} eşleşme</span>}
+      </div>
+      <div className="loona-mailbox-content" tabIndex={0} aria-label="E-posta listesi">
+        {error && <p className="loona-mailbox-error" role="alert">{error}</p>}
+        {messages.length ? <div className="loona-mail-list">
+          {messages.map((message) => <button
+            className={"loona-mail-row" + (message.unread ? " is-unread" : "")}
+            key={message.uid}
+            type="button"
+            disabled={busy}
+            onClick={() => void openMessage(message.uid)}
+          >
+            <span className="loona-mail-row-main">
+              <strong>{message.subject}</strong>
+              <small>{message.from}</small>
+            </span>
+            <span className="loona-mail-row-meta">
+              <span className="loona-mail-statuses">
+                <span className={"loona-mail-status" + (message.unread ? " is-unread" : "")}>{message.unread ? "Okunmadı" : "Okundu"}</span>
+                <span className={"loona-mail-status" + (message.answered ? " is-answered" : "")}>{message.answered ? "Yanıtlandı" : "Yanıtlanmadı"}</span>
+              </span>
+              <time>{dateLabel(message.date)}</time>
+            </span>
+          </button>)}
+        </div> : !busy && !error ? <p className="loona-muted">{filterUnread || filterUnanswered ? "Bu filtrelerle eşleşen e-posta yok." : "Gelen kutusunda ileti yok."}</p> : null}
+      </div>
+      <div className="loona-mail-pagination">
+        <button className="loona-button loona-button-secondary" type="button" disabled={busy || offset === 0} onClick={() => void load(Math.max(0, offset - 20))}>
+          <ChevronLeft size={15} /> Daha yeni
+        </button>
+        <span>{total ? (offset + 1) + "–" + Math.min(offset + messages.length, total) + " / " + total : ""}</span>
+        <button className="loona-button loona-button-secondary" type="button" disabled={busy || offset + 20 >= total} onClick={() => void load(offset + 20)}>
+          Daha eski <ChevronRight size={15} />
+        </button>
+      </div>
+    </section>
+    {selected && typeof document !== "undefined" && createPortal(
+      <div className="loona-modal-backdrop loona-mail-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeMessage(); }}>
+        <section className="loona-modal loona-mail-modal" role="dialog" aria-modal="true" aria-labelledby="loona-mail-modal-title" onKeyDown={(event) => { if (event.key === "Escape") closeMessage(); }}>
+          <header>
+            <div className="loona-mail-modal-heading">
+              <h2 id="loona-mail-modal-title">{selected.subject}</h2>
+              <p>{selected.from} · {dateLabel(selected.date)}</p>
+            </div>
+            <button className="loona-icon-button" type="button" aria-label="E-postayı kapat" autoFocus onClick={closeMessage}><X size={18} /></button>
+          </header>
+          <div className="loona-modal-body loona-mail-modal-body">
+            {error && <p className="loona-mailbox-error" role="alert">{error}</p>}
+            <div className="loona-mail-modal-statuses">
+              <span><strong>Okunma:</strong> Okundu</span>
+              <span><strong>Yanıt:</strong> {selected.answered ? "Yanıtlandı" : "Yanıtlanmadı"}</span>
+            </div>
+            <div className="loona-mail-meta">
+              <span><strong>Kimden:</strong> {selected.from}</span>
+              <span><strong>Kime:</strong> {selected.to}</span>
+            </div>
+            {selected.imageNotice && <p className="loona-mail-image-note">E-postadaki URL görselleri ve ekli resimler burada görüntülenir.</p>}
+            {selected.html ? <div className="loona-mail-html" dangerouslySetInnerHTML={{ __html: selected.html }} /> : <pre>{selected.body}</pre>}
+            {selected.images.length > 0 && <div className="loona-mail-attachments"><h4>Ekli görseller</h4><div>{selected.images.map((image, index) => <figure key={image.name + "-" + index}><img src={image.url} alt={image.name} /><figcaption>{image.name}</figcaption></figure>)}</div></div>}
+            {sentNotice && <p className="loona-mail-sent" role="status">{sentNotice}</p>}
+            {replyOpen ? <form className="loona-mail-reply" onSubmit={sendReply}>
+              <label htmlFor="loona-mail-reply-text">Yanıtınız</label>
+              <textarea id="loona-mail-reply-text" value={replyDraft} onChange={(event) => setReplyDraft(event.target.value)} maxLength={20_000} rows={6} placeholder="Yanıtınızı yazın…" required />
+              <div>
+                <button className="loona-button loona-button-secondary" type="button" disabled={busy} onClick={() => setReplyOpen(false)}>Vazgeç</button>
+                <button className="loona-button loona-button-primary" type="submit" disabled={busy || !replyDraft.trim()}>{busy ? "Gönderiliyor…" : "Yanıtı gönder"}</button>
+              </div>
+            </form> : <button className="loona-button loona-button-primary loona-mail-reply-button" type="button" onClick={() => setReplyOpen(true)}><Mail size={15} /> Yanıtla</button>}
+          </div>
+        </section>
+      </div>,
+      document.body,
+    )}
+  </>;
 }
-
 export function LoonaApp() {
   const [page, setPage] = useState<Page>("home");
   const [activity, setActivity] = useState<Activity[]>([]);

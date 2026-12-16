@@ -6,7 +6,7 @@ import nodemailer from "nodemailer";
 import sanitizeHtml from "sanitize-html";
 import { isSameOriginRequest, SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 
-type MailSummary = { uid: number; subject: string; from: string; date: string; unread: boolean };
+type MailSummary = { uid: number; subject: string; from: string; date: string; unread: boolean; answered: boolean };
 type MailImage = { name: string; url: string };
 
 function cleanEmailHtml(value: string) {
@@ -91,8 +91,9 @@ export async function GET(request: NextRequest) {
       const mailbox = client.mailbox;
       const exists = mailbox ? mailbox.exists : 0;
       if (requestedUid > 0) {
-        const message = await client.fetchOne(String(requestedUid), { uid: true, envelope: true, internalDate: true, source: true }, { uid: true });
+        const message = await client.fetchOne(String(requestedUid), { uid: true, envelope: true, internalDate: true, source: true, flags: true }, { uid: true });
         if (!message || !message.source) return NextResponse.json({ error: "E-posta bulunamadÄ±." }, { status: 404 });
+        await client.messageFlagsAdd(String(requestedUid), ["\\Seen"], { uid: true });
         const parsed = await simpleParser(message.source, { keepCidLinks: true });
         const safeContent = safeEmailContent(parsed);
         const from = parsed.from?.text || "Bilinmeyen gÃ¶nderen";
@@ -104,6 +105,8 @@ export async function GET(request: NextRequest) {
             from,
             to: (Array.isArray(parsed.to) ? parsed.to.map((address) => address.text).join(", ") : parsed.to?.text) || EMAIL_IMAP_USER,
             date,
+            unread: false,
+            answered: Boolean(message.flags?.has("\\Answered")),
             body: (parsed.text || "E-posta metni gÃ¶sterilemiyor.").slice(0, 50_000),
             html: safeContent.html,
             images: safeContent.images,
@@ -113,11 +116,30 @@ export async function GET(request: NextRequest) {
       }
 
       const pageSize = 20;
+      const filterUnread = request.nextUrl.searchParams.get("unread") === "true";
+      const filterUnanswered = request.nextUrl.searchParams.get("unanswered") === "true";
+      const unreadUids = await client.search({ seen: false }, { uid: true });
+      const answeredUids = await client.search({ answered: true }, { uid: true });
+      if (!Array.isArray(unreadUids) || !Array.isArray(answeredUids)) throw new Error("IMAP status search failed");
+
+      let filteredUids: number[] | null = null;
+      if (filterUnread || filterUnanswered) {
+        const query: { seen?: boolean; answered?: boolean } = {};
+        if (filterUnread) query.seen = false;
+        if (filterUnanswered) query.answered = false;
+        const result = await client.search(query, { uid: true });
+        if (!Array.isArray(result)) throw new Error("IMAP filtered search failed");
+        filteredUids = result.sort((a, b) => b - a);
+      }
+
+      const listTotal = filteredUids?.length ?? exists;
+      const selectedUids = filteredUids?.slice(offset, offset + pageSize);
       const end = Math.max(0, exists - offset);
       const start = Math.max(1, end - pageSize + 1);
       const messages: MailSummary[] = [];
-      if (end >= start) {
-        for await (const message of client.fetch(`${start}:${end}`, { uid: true, envelope: true, internalDate: true, flags: true })) {
+      if (selectedUids ? selectedUids.length > 0 : end >= start) {
+        const range = selectedUids ? [...selectedUids].sort((a, b) => a - b).join(",") : `${start}:${end}`;
+        for await (const message of client.fetch(range, { uid: true, envelope: true, internalDate: true, flags: true }, { uid: Boolean(selectedUids) })) {
           const from = message.envelope?.from?.[0];
           messages.push({
             uid: message.uid,
@@ -125,12 +147,22 @@ export async function GET(request: NextRequest) {
             from: from?.name?.trim() || from?.address || "Bilinmeyen gÃ¶nderen",
             date: new Date(message.internalDate || message.envelope?.date || Date.now()).toISOString(),
             unread: !message.flags?.has("\\Seen"),
+            answered: Boolean(message.flags?.has("\\Answered")),
           });
         }
       }
       messages.sort((a, b) => b.uid - a.uid);
-      const total = exists;
-      return NextResponse.json({ messages, total, offset, hasMore: start > 1 }, { headers: { "Cache-Control": "no-store" } });
+      const hasMore = filteredUids ? offset + pageSize < listTotal : start > 1;
+      return NextResponse.json({
+        messages,
+        total: listTotal,
+        mailboxTotal: exists,
+        unreadTotal: unreadUids.length,
+        answeredTotal: answeredUids.length,
+        offset,
+        hasMore,
+        filters: { unread: filterUnread, unanswered: filterUnanswered },
+      }, { headers: { "Cache-Control": "no-store" } });
     } finally {
       lock.release();
     }
@@ -207,7 +239,15 @@ export async function POST(request: NextRequest) {
       inReplyTo,
       references: references ? (Array.isArray(references) ? references : [references]).concat(inReplyTo || []) : inReplyTo,
     });
-    return NextResponse.json({ sent: true, recipient }, { headers: { "Cache-Control": "no-store" } });
+    let answered = false;
+    try {
+      const lock = await imap.getMailboxLock("INBOX");
+      try { answered = await imap.messageFlagsAdd(String(uid), ["\\Answered"], { uid: true }); }
+      finally { lock.release(); }
+    } catch (error) {
+      console.error("IMAP answered flag update failed", error instanceof Error ? (error as NodeJS.ErrnoException).code || error.name : "unknown error");
+    }
+    return NextResponse.json({ sent: true, recipient, answered }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("Email reply failed", error instanceof Error ? (error as NodeJS.ErrnoException).code || error.name : "unknown error");
     return NextResponse.json({ error: "YanÄ±t gÃ¶nderilemedi. E-posta ayarlarÄ±nÄ± kontrol edin." }, { status: 502 });
