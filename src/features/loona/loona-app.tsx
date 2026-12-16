@@ -355,6 +355,8 @@ function LoonaMailbox() {
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyDraft, setReplyDraft] = useState("");
   const [sentNotice, setSentNotice] = useState("");
+  const [translatedText, setTranslatedText] = useState("");
+  const [translating, setTranslating] = useState(false);
 
   const load = useCallback(async (nextOffset: number) => {
     setBusy(true);
@@ -402,6 +404,7 @@ function LoonaMailbox() {
       setReplyOpen(false);
       setReplyDraft("");
       setSentNotice("");
+      setTranslatedText("");
       const nextOffset = filterUnread && wasUnread ? Math.min(offset, Math.floor(Math.max(0, total - 2) / 20) * 20) : offset;
       await load(nextOffset);
     } catch (cause) {
@@ -438,6 +441,26 @@ function LoonaMailbox() {
       setError(cause instanceof Error ? cause.message : "Yanıt gönderilemedi.");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const translateMessage = async () => {
+    if (!selected || !selected.body.trim()) return;
+    setTranslating(true);
+    setError("");
+    try {
+      const response = await fetch("/api/email/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "translate", text: selected.body }),
+      });
+      const data = await response.json() as { translated?: string; error?: string };
+      if (!response.ok || !data.translated) throw new Error(data.error || "Çeviri alınamadı.");
+      setTranslatedText(data.translated);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Çeviri alınamadı.");
+    } finally {
+      setTranslating(false);
     }
   };
 
@@ -503,7 +526,12 @@ function LoonaMailbox() {
               <h2 id="loona-mail-modal-title">{selected.subject}</h2>
               <p>{selected.from} · {dateLabel(selected.date)}</p>
             </div>
+            <div className="loona-mail-modal-actions">
+              <button className="loona-button loona-button-secondary loona-mail-translate-button" type="button" disabled={translating || !selected.body.trim()} onClick={() => translatedText ? setTranslatedText("") : void translateMessage()}>
+                {translating ? "Çevriliyor…" : translatedText ? "Orijinali göster" : "Türkçeye çevir"}
+              </button>
             <button className="loona-icon-button" type="button" aria-label="E-postayı kapat" autoFocus onClick={closeMessage}><X size={18} /></button>
+            </div>
           </header>
           <div className="loona-modal-body loona-mail-modal-body">
             {error && <p className="loona-mailbox-error" role="alert">{error}</p>}
@@ -516,7 +544,7 @@ function LoonaMailbox() {
               <span><strong>Kime:</strong> {selected.to}</span>
             </div>
             {selected.imageNotice && <p className="loona-mail-image-note">E-postadaki URL görselleri ve ekli resimler burada görüntülenir.</p>}
-            {selected.html ? <div className="loona-mail-html" dangerouslySetInnerHTML={{ __html: selected.html }} /> : <pre>{selected.body}</pre>}
+            {translatedText ? <div className="loona-mail-translation"><strong>Türkçe çeviri</strong><p>{translatedText}</p></div> : selected.html ? <div className="loona-mail-html" dangerouslySetInnerHTML={{ __html: selected.html }} /> : <pre>{selected.body}</pre>}
             {selected.images.length > 0 && <div className="loona-mail-attachments"><h4>Ekli görseller</h4><div>{selected.images.map((image, index) => <figure key={image.name + "-" + index}><img src={image.url} alt={image.name} /><figcaption>{image.name}</figcaption></figure>)}</div></div>}
             {sentNotice && <p className="loona-mail-sent" role="status">{sentNotice}</p>}
             {replyOpen ? <form className="loona-mail-reply" onSubmit={sendReply}>

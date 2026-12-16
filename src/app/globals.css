@@ -478,10 +478,15 @@ h1, h2 { font-family: var(--font-heading); }
 .loona-home-cards + .loona-mailbox { margin-top:24px; }
 .loona-panel h2 { margin-bottom: 13px; }
 .loona-mail-modal { width:min(900px,100%); }
-.loona-mail-modal-heading { min-width:0; }
+.loona-mail-modal-heading { min-width:0; flex:1 1 auto; }
 .loona-mail-modal-heading h2 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .loona-mail-modal-heading p { margin:4px 0 0; overflow:hidden; color:#9298ab; font-size:12px; text-overflow:ellipsis; white-space:nowrap; }
+.loona-mail-modal-actions { display:flex; flex:0 0 auto; align-items:center; gap:8px; }
+.loona-mail-translate-button { min-height:38px; padding:7px 11px; font-size:11px; }
 .loona-mail-modal-body { display:grid; align-content:start; gap:12px; }
+.loona-mail-translation { display:grid; gap:10px; padding:15px; border:1px solid rgb(169 148 255 / 24%); border-radius:10px; color:#e6e4ef; background:rgb(145 119 247 / 7%); }
+.loona-mail-translation > strong { color:#c9baff; font-size:12px; }
+.loona-mail-translation > p { margin:0; font-size:13px; line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; }
 .loona-mail-modal-statuses { display:flex; flex-wrap:wrap; gap:8px; }
 .loona-mail-modal-statuses > span { padding:6px 9px; border:1px solid var(--line); border-radius:8px; color:#bfc3d2; background:rgb(255 255 255 / 3%); font-size:11px; }
 .loona-mail-modal-body .loona-mail-html,.loona-mail-modal-body > pre { width:100%; max-height:none; margin:0; overflow:visible; }
@@ -717,6 +722,8 @@ h1, h2 { font-family: var(--font-heading); }
   .loona-mail-filters button { padding:5px 8px; font-size:10px; }
   .loona-mail-pagination { gap:6px; }
   .loona-mail-pagination .loona-button { min-width:0; padding:7px 8px; font-size:10px; }
+  .loona-mail-modal-actions { gap:5px; }
+  .loona-mail-translate-button { min-height:34px; padding:5px 7px; font-size:10px; }
   .loona-fault-card { padding:11px; }
   .loona-fault-editor > .loona-section-heading { flex-direction:column; align-items:stretch; }
   .loona-list-heading { align-items:stretch; flex-direction:column; gap:10px; }

@@ -180,14 +180,57 @@ export async function POST(request: NextRequest) {
   }
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Ä°stek kaynaÄŸÄ± geÃ§ersiz." }, { status: 403 });
 
+  let payload: { action?: unknown; text?: unknown; uid?: unknown; body?: unknown };
+  try { payload = await request.json() as typeof payload; }
+  catch { return NextResponse.json({ error: "Request body is invalid." }, { status: 400 }); }
+
+  if (payload.action === "translate") {
+    const sourceText = typeof payload.text === "string" ? payload.text.trim() : "";
+    if (!sourceText || sourceText.length > 15_000) {
+      return NextResponse.json({ error: "Text must contain 1 to 15,000 characters." }, { status: 400 });
+    }
+    try {
+      const chunks: string[] = [];
+      let current = "";
+      for (const paragraph of sourceText.split(/(?<=\n)/)) {
+        if (paragraph.length > 4_500) {
+          if (current) { chunks.push(current); current = ""; }
+          for (let index = 0; index < paragraph.length; index += 4_500) chunks.push(paragraph.slice(index, index + 4_500));
+        } else if (current.length + paragraph.length > 4_500) {
+          chunks.push(current);
+          current = paragraph;
+        } else current += paragraph;
+      }
+      if (current) chunks.push(current);
+
+      const translated: string[] = [];
+      for (const chunk of chunks) {
+        const url = new URL("https://translate.googleapis.com/translate_a/single");
+        url.searchParams.set("client", "gtx");
+        url.searchParams.set("sl", "auto");
+        url.searchParams.set("tl", "tr");
+        url.searchParams.set("dt", "t");
+        url.searchParams.set("q", chunk);
+        const response = await fetch(url, { signal: AbortSignal.timeout(15_000), headers: { Accept: "application/json" } });
+        if (!response.ok) throw new Error(`Google Translate returned ${response.status}`);
+        const result = await response.json() as unknown;
+        const segments = Array.isArray(result) && Array.isArray(result[0]) ? result[0] : [];
+        const translatedChunk = segments.map((segment) => Array.isArray(segment) && typeof segment[0] === "string" ? segment[0] : "").join("");
+        if (!translatedChunk) throw new Error("Google Translate returned an empty translation");
+        translated.push(translatedChunk);
+      }
+      return NextResponse.json({ translated: translated.join("") }, { headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      console.error("Email translation failed", error instanceof Error ? error.message : "unknown error");
+      return NextResponse.json({ error: "Translation is temporarily unavailable. Please try again." }, { status: 502 });
+    }
+  }
+
   const { EMAIL_IMAP_HOST, EMAIL_IMAP_USER, EMAIL_IMAP_PASSWORD, EMAIL_SMTP_HOST, EMAIL_SMTP_USER, EMAIL_SMTP_PASSWORD } = process.env;
   if (!EMAIL_IMAP_HOST || !EMAIL_IMAP_USER || !EMAIL_IMAP_PASSWORD || !EMAIL_SMTP_HOST || !EMAIL_SMTP_USER || !EMAIL_SMTP_PASSWORD) {
     return NextResponse.json({ error: "E-posta gÃ¶nderim ayarlarÄ± sunucuda tamamlanmamÄ±ÅŸ." }, { status: 503 });
   }
 
-  let payload: { uid?: unknown; body?: unknown };
-  try { payload = await request.json() as typeof payload; }
-  catch { return NextResponse.json({ error: "YanÄ±t metni okunamadÄ±." }, { status: 400 }); }
   const uid = Number(payload.uid);
   const body = typeof payload.body === "string" ? payload.body.trim() : "";
   if (!Number.isSafeInteger(uid) || uid <= 0 || !body || body.length > 20_000) {
