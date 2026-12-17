@@ -17,7 +17,8 @@ type ListedRecord = Device | CompanyGroup;
 type RecordResult = { total: number; cardTotal: number; platformCounts: { label: string; count: number }[]; rows: ListedRecord[]; nextOffset: number | null };
 type Activity = { id: string; activity_type: string; customer_name: string; serial_number: string; platform_label: string; changed_fields: string; occurred_at: string };
 type MailItem = { uid: number; subject: string; from: string; date: string; unread: boolean; answered: boolean };
-type MailDetails = MailItem & { to: string; body: string; html: string; images: { name: string; url: string }[]; imageNotice: boolean };
+type SentReply = { uid: number; from: string; to: string; date: string; body: string; html: string };
+type MailDetails = MailItem & { to: string; body: string; html: string; images: { name: string; url: string }[]; imageNotice: boolean; replies: SentReply[] };
 type Report = { today: string; selectedYear: number | null; availableYears: number[]; updated: string; totals: { day: number; week: number; month: number; year: number }; platforms: { name: string; day: number; week: number; month: number; year: number; allTime: number }[]; trend: { key: string; count: number }[]; allTime: number; lifetimeTotal: number; records: { total: number }; service: { devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number }; externalService: { records: number; devices: number; visits: number; faults: number; pending: number; resolved: number; needsAttention: number; legacy: number } };
 type Draft = { adSoyad: string; telefon: string; adres: string; seriNo: string; platform: string; firmaAdi: string; email: string; siparisNo: string; siparisTarihi: string; gonderimTarihi: string; bildirilenArizalar: string; yapilanIslemler: string; servis: Service };
 type OcrWorker = { recognize(input: File | HTMLCanvasElement): Promise<{ data: { text: string } }>; setParameters(params: { tessedit_pageseg_mode: string }): Promise<void>; terminate(): Promise<void> };
@@ -427,16 +428,21 @@ function LoonaMailbox() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ uid: selected.uid, body: replyDraft }),
       });
-      const data = await response.json() as { sent?: boolean; recipient?: string; answered?: boolean; error?: string };
+      const data = await response.json() as { sent?: boolean; recipient?: string; answered?: boolean; sentCopySaved?: boolean; error?: string };
       if (!response.ok || !data.sent) throw new Error(data.error || "Yanıt gönderilemedi.");
       setSelected((current) => current ? { ...current, answered: true } : current);
-      setSentNotice(data.answered === false
+      setSentNotice(data.sentCopySaved === false
+        ? "Yanıt gönderildi ancak Gönderilenler klasörüne kaydedilemedi."
+        : data.answered === false
         ? "Yanıt " + data.recipient + " adresine gönderildi; posta kutusu yanıt durumunu işaretleyemedi."
         : "Yanıt " + data.recipient + " adresine gönderildi.");
       setReplyDraft("");
       setReplyOpen(false);
       const nextOffset = removesFromFilter ? Math.min(offset, Math.floor(Math.max(0, total - 2) / 20) * 20) : offset;
       await load(nextOffset);
+      const threadResponse = await fetch("/api/email/notifications?uid=" + selected.uid, { cache: "no-store" });
+      const threadData = await threadResponse.json() as { message?: MailDetails };
+      if (threadResponse.ok && threadData.message) setSelected(threadData.message);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Yanıt gönderilemedi.");
     } finally {
@@ -546,6 +552,13 @@ function LoonaMailbox() {
             {selected.imageNotice && <p className="loona-mail-image-note">E-postadaki URL görselleri ve ekli resimler burada görüntülenir.</p>}
             {translatedText ? <div className="loona-mail-translation"><strong>Türkçe çeviri</strong><p>{translatedText}</p></div> : selected.html ? <div className="loona-mail-html" dangerouslySetInnerHTML={{ __html: selected.html }} /> : <pre>{selected.body}</pre>}
             {selected.images.length > 0 && <div className="loona-mail-attachments"><h4>Ekli görseller</h4><div>{selected.images.map((image, index) => <figure key={image.name + "-" + index}><img src={image.url} alt={image.name} /><figcaption>{image.name}</figcaption></figure>)}</div></div>}
+            <section className="loona-mail-thread" aria-label="Konuşma geçmişi">
+              <h3>Konuşma geçmişi <span>{selected.replies.length} yanıt</span></h3>
+              {selected.replies.length ? selected.replies.map((reply) => <article key={reply.uid}>
+                <header><div><strong>{reply.from}</strong><small>Kime: {reply.to || selected.from}</small></div><time>{dateLabel(reply.date)}</time></header>
+                {reply.html ? <div className="loona-mail-html" dangerouslySetInnerHTML={{ __html: reply.html }} /> : <pre>{reply.body || "İleti metni bulunamadı."}</pre>}
+              </article>) : <p className="loona-muted">Bu e-postaya gönderilen kayıtlı yanıt bulunamadı.</p>}
+            </section>
             {sentNotice && <p className="loona-mail-sent" role="status">{sentNotice}</p>}
             {replyOpen ? <form className="loona-mail-reply" onSubmit={sendReply}>
               <label htmlFor="loona-mail-reply-text">Yanıtınız</label>

@@ -8,6 +8,64 @@ import { isSameOriginRequest, SESSION_COOKIE_NAME, verifySessionToken } from "@/
 
 type MailSummary = { uid: number; subject: string; from: string; date: string; unread: boolean; answered: boolean };
 type MailImage = { name: string; url: string };
+type SentReply = { uid: number; from: string; to: string; date: string; body: string; html: string };
+
+function sentMailboxName(mailbox: { path: string; name: string; specialUse?: string }) {
+  if (mailbox.specialUse?.toLowerCase() === "\\sent") return true;
+  return /^(sent|sent items|sent messages|gönderilen|gönderilmiş)$/i.test(mailbox.name) || /(^|[./ ])(sent|gönderilen)([./ ]|$)/i.test(mailbox.path);
+}
+
+async function loadSentReplies(messageId: string | undefined): Promise<SentReply[]> {
+  if (!messageId) return [];
+  const { EMAIL_IMAP_HOST, EMAIL_IMAP_USER, EMAIL_IMAP_PASSWORD } = process.env;
+  if (!EMAIL_IMAP_HOST || !EMAIL_IMAP_USER || !EMAIL_IMAP_PASSWORD) return [];
+  const client = new ImapFlow({
+    host: EMAIL_IMAP_HOST,
+    port: Number(process.env.EMAIL_IMAP_PORT || 993),
+    secure: true,
+    auth: { user: EMAIL_IMAP_USER, pass: EMAIL_IMAP_PASSWORD },
+    logger: false,
+  });
+  try {
+    await client.connect();
+    const folders = await client.list();
+    const sentFolder = folders.find(sentMailboxName);
+    if (!sentFolder) return [];
+    const lock = await client.getMailboxLock(sentFolder.path, { readOnly: true });
+    try {
+      const found = await client.search({
+        or: [
+          { header: { "in-reply-to": messageId } },
+          { header: { references: messageId } },
+        ],
+      }, { uid: true });
+      if (!Array.isArray(found) || found.length === 0) return [];
+      const replies: SentReply[] = [];
+      const range = found.slice(-30).sort((a, b) => a - b).join(",");
+      for await (const message of client.fetch(range, { uid: true, internalDate: true, source: true }, { uid: true })) {
+        if (!message.source) continue;
+        const parsed = await simpleParser(message.source, { keepCidLinks: true });
+        const safe = safeEmailContent(parsed);
+        replies.push({
+          uid: message.uid,
+          from: parsed.from?.text || EMAIL_IMAP_USER,
+          to: (Array.isArray(parsed.to) ? parsed.to.map((address) => address.text).join(", ") : parsed.to?.text) || "",
+          date: new Date(message.internalDate || parsed.date || Date.now()).toISOString(),
+          body: (parsed.text || "").slice(0, 30_000),
+          html: safe.html,
+        });
+      }
+      return replies.sort((a, b) => a.date.localeCompare(b.date));
+    } finally {
+      lock.release();
+    }
+  } catch (error) {
+    console.error("Sent mail thread lookup failed", error instanceof Error ? (error as NodeJS.ErrnoException).code || error.name : "unknown error");
+    return [];
+  } finally {
+    if (client.usable) await client.logout().catch(() => undefined);
+  }
+}
 
 function cleanEmailHtml(value: string) {
   return sanitizeHtml(value, {
@@ -96,6 +154,7 @@ export async function GET(request: NextRequest) {
         await client.messageFlagsAdd(String(requestedUid), ["\\Seen"], { uid: true });
         const parsed = await simpleParser(message.source, { keepCidLinks: true });
         const safeContent = safeEmailContent(parsed);
+        const replies = await loadSentReplies(parsed.messageId);
         const from = parsed.from?.text || "Bilinmeyen gÃ¶nderen";
         const date = new Date(message.internalDate || parsed.date || Date.now()).toISOString();
         return NextResponse.json({
@@ -107,6 +166,7 @@ export async function GET(request: NextRequest) {
             date,
             unread: false,
             answered: Boolean(message.flags?.has("\\Answered")),
+            replies,
             body: (parsed.text || "E-posta metni gÃ¶sterilemiyor.").slice(0, 50_000),
             html: safeContent.html,
             images: safeContent.images,
@@ -273,7 +333,7 @@ export async function POST(request: NextRequest) {
     });
     const replySubject = /^re\s*:/i.test(subject) ? subject : `Re: ${subject}`;
     const quotedText = `<blockquote style="margin:24px 0 0;padding:12px 16px;border-left:3px solid #9ca3af;color:#52525b">${originalHtml}</blockquote>`;
-    await smtp.sendMail({
+    const replyOptions = {
       from: EMAIL_SMTP_USER,
       to: recipient,
       subject: replySubject,
@@ -281,7 +341,21 @@ export async function POST(request: NextRequest) {
       html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#202124">${body.split(/\r?\n/).map(htmlEscape).join("<br>")}<br><br>${quotedText}</div>`,
       inReplyTo,
       references: references ? (Array.isArray(references) ? references : [references]).concat(inReplyTo || []) : inReplyTo,
-    });
+    };
+    const rawTransport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: "windows" });
+    const generated = await rawTransport.sendMail(replyOptions);
+    rawTransport.close();
+    await smtp.sendMail({ envelope: generated.envelope, raw: generated.message });
+    let sentCopySaved = false;
+    try {
+      const folders = await imap.list();
+      const sentFolder = folders.find(sentMailboxName);
+      if (sentFolder && Buffer.isBuffer(generated.message)) {
+        sentCopySaved = Boolean(await imap.append(sentFolder.path, generated.message, ["\\Seen", "\\Answered"], new Date()));
+      }
+    } catch (error) {
+      console.error("Sent reply copy could not be saved", error instanceof Error ? (error as NodeJS.ErrnoException).code || error.name : "unknown error");
+    }
     let answered = false;
     try {
       const lock = await imap.getMailboxLock("INBOX");
@@ -290,7 +364,7 @@ export async function POST(request: NextRequest) {
     } catch (error) {
       console.error("IMAP answered flag update failed", error instanceof Error ? (error as NodeJS.ErrnoException).code || error.name : "unknown error");
     }
-    return NextResponse.json({ sent: true, recipient, answered }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ sent: true, recipient, answered, sentCopySaved }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("Email reply failed", error instanceof Error ? (error as NodeJS.ErrnoException).code || error.name : "unknown error");
     return NextResponse.json({ error: "YanÄ±t gÃ¶nderilemedi. E-posta ayarlarÄ±nÄ± kontrol edin." }, { status: 502 });

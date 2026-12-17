@@ -491,6 +491,15 @@ h1, h2 { font-family: var(--font-heading); }
 .loona-mail-modal-statuses > span { padding:6px 9px; border:1px solid var(--line); border-radius:8px; color:#bfc3d2; background:rgb(255 255 255 / 3%); font-size:11px; }
 .loona-mail-modal-body .loona-mail-html,.loona-mail-modal-body > pre { width:100%; max-height:none; margin:0; overflow:visible; }
 .loona-mail-modal-body > pre { padding:14px; border:1px solid var(--line); border-radius:9px; color:#d5d5e0; background:rgb(8 10 17 / 52%); font:12px/1.65 var(--font-body); white-space:pre-wrap; overflow-wrap:anywhere; }
+.loona-mail-thread { display:grid; gap:10px; margin-top:5px; padding-top:13px; border-top:1px solid var(--line); }
+.loona-mail-thread > h3 { display:flex; align-items:center; justify-content:space-between; margin:0; color:#e6e3f2; font-size:14px; }
+.loona-mail-thread > h3 span,.loona-mail-thread article header small,.loona-mail-thread article header time { color:#9298ab; font-size:10px; font-weight:500; }
+.loona-mail-thread > p { margin:0; color:#9298ab; font-size:12px; }
+.loona-mail-thread article { display:grid; gap:10px; padding:12px; border:1px solid var(--line); border-radius:10px; background:rgb(255 255 255 / 2%); }
+.loona-mail-thread article > header { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding:0; border:0; background:transparent; }
+.loona-mail-thread article > header > div { display:grid; gap:3px; }
+.loona-mail-thread article > header strong { color:#d8d4e8; font-size:12px; }
+.loona-mail-thread article .loona-mail-html,.loona-mail-thread article > pre { margin:0; }
 .loona-form { display: grid; gap: 15px; }
 .loona-form > h2 { margin: 4px 0 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); color: #d9d6ee; font-size: 15px; }
 .loona-form-grid { display: grid; min-width: 0; max-width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
