@@ -17,6 +17,7 @@ import {
   Plus,
   Printer,
   Search,
+  ShoppingBag,
   Tags,
   X,
 } from "lucide-react";
@@ -39,6 +40,7 @@ import { useInventory } from "@/features/inventory/use-inventory-storage";
 import { useCurrentPage } from "@/features/inventory/use-current-page";
 import { BulkMovementLine, ProductDraft, StockMovement } from "@/features/inventory/types";
 import { LoonaApp } from "@/features/loona/loona-app";
+import { MarketplaceMappingPage } from "@/features/inventory/marketplace-mapping-page";
 
 function normalizeBarcodeScan(value: string) {
   return value.trim().replace(/^\*|\*$/g, "").toUpperCase().replace(/^(IN|OUT)\*/, "$1-");
@@ -444,6 +446,7 @@ export default function ProductCatalog() {
     movements: ["ENVANTER", "Stok hareketleri", ""],
     stock: ["ENVANTER", "Stok durumu", ""],
     reports: ["ANALİZ", "Raporlar", "Ürün kataloğundaki mevcut verilerin özeti."],
+    marketplaces: ["PAZARYERLERİ", "Sipariş eşleştirme", "Trendyol ve Hepsiburada siparişlerini stok hareketlerine bağla."],
     loona: ["LOONA", "Loona", ""],
   } as const;
 
@@ -773,6 +776,9 @@ export default function ProductCatalog() {
           <a className={`nav-link ${currentPage === "reports" ? "active" : ""}`} href="#reports" title="Raporlar" onClick={() => { setCurrentPage("reports"); setIsSidebarExpanded(false); }} aria-current={currentPage === "reports" ? "page" : undefined}>
             <ChartNoAxesCombined size={18} /> <span>Rapor</span>
           </a>
+          <a className={`nav-link ${currentPage === "marketplaces" ? "active" : ""}`} href="#marketplaces" title="Pazaryeri siparişleri" onClick={() => { setCurrentPage("marketplaces"); setIsSidebarExpanded(false); }} aria-current={currentPage === "marketplaces" ? "page" : undefined}>
+            <ShoppingBag size={18} /> <span>Pazaryeri</span>
+          </a>
           <a className={`nav-link loona-nav-link ${currentPage === "loona" ? "active" : ""}`} href="#loona" title="Loona" onClick={() => { setCurrentPage("loona"); setIsSidebarExpanded(false); }} aria-current={currentPage === "loona" ? "page" : undefined}>
             <img className="loona-nav-logo" src="/loona-logo.png" alt="" width={1160} height={403} /> <span>Loona</span>
           </a>
@@ -821,6 +827,7 @@ export default function ProductCatalog() {
           </div>
 
           {currentPage === "loona" && <LoonaApp />}
+          {currentPage === "marketplaces" && <MarketplaceMappingPage />}
 
           {currentPage === "overview" && <>
             <section className="summary-grid overview-summary-grid" aria-label="Envanter özeti">

@@ -1,10 +1,17 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { handleLoonaRequest } from "./loona";
+import { getMarketplaceMappings, saveMarketplaceMapping, syncMarketplaces } from "./marketplaces";
 
 interface Env {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
   SESSION_SECRET?: string;
+  TRENDYOL_SELLER_ID?: string;
+  TRENDYOL_API_KEY?: string;
+  TRENDYOL_API_SECRET?: string;
+  HEPSIBURADA_MERCHANT_ID?: string;
+  HEPSIBURADA_USERNAME?: string;
+  HEPSIBURADA_PASSWORD?: string;
 }
 
 type ProductRow = {
@@ -197,7 +204,7 @@ async function parseInput(request: Request) {
   }
 }
 
-async function handleRequest(request: Request, env: Env, origin?: string) {
+async function handleRequest(request: Request, env: Env, origin?: string, context?: { waitUntil(promise: Promise<unknown>): void }) {
   const url = new URL(request.url);
   const method = request.method;
 
@@ -222,6 +229,32 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
       env.DB.prepare("SELECT id, product_id, type, quantity, occurred_at, note FROM stock_movements ORDER BY occurred_at DESC").all<{ id: string; product_id: string; type: "in" | "out"; quantity: number; occurred_at: string; note: string }>(),
     ]);
     return json({ categories: categoryRows.results.map((row) => row.name), movements: movementRows.results.map((row) => ({ id: row.id, productId: row.product_id, type: row.type, quantity: row.quantity, occurredAt: row.occurred_at, note: row.note })) }, 200, origin);
+  }
+
+  if (url.pathname === "/api/marketplace-mappings" && method === "GET") {
+    return json(await getMarketplaceMappings(env.DB), 200, origin);
+  }
+
+  if (url.pathname === "/api/marketplace-mappings" && method === "POST") {
+    const input = await request.json().catch(() => null) as { marketplace?: unknown; marketplaceSku?: unknown; productId?: unknown } | null;
+    if (typeof input?.marketplace !== "string" || typeof input.marketplaceSku !== "string" || typeof input.productId !== "string") {
+      return json({ error: "Pazaryeri, ürün kodu ve ERP ürünü gerekli." }, 400, origin);
+    }
+    const saved = await saveMarketplaceMapping(env.DB, input.marketplace, input.marketplaceSku, input.productId);
+    if (!saved) return json({ error: "Eşleştirme kaydedilemedi. Ürünün aktif olduğundan emin olun." }, 400, origin);
+    return json({ saved: true }, 200, origin);
+  }
+
+  const mappingMatch = url.pathname.match(/^\/api\/marketplace-mappings\/([0-9a-f-]{36})$/i);
+  if (mappingMatch && method === "DELETE") {
+    const result = await env.DB.prepare("DELETE FROM marketplace_product_mappings WHERE id = ?").bind(mappingMatch[1]).run();
+    if (!result.meta.changes) return json({ error: "Eşleştirme bulunamadı." }, 404, origin);
+    return json({ deleted: true }, 200, origin);
+  }
+
+  if (url.pathname === "/api/marketplaces/sync" && method === "POST") {
+    context?.waitUntil(syncMarketplaces(env));
+    return json({ started: true }, 202, origin);
   }
 
   if (url.pathname === "/api/categories" && method === "POST") {
@@ -340,7 +373,10 @@ async function handleRequest(request: Request, env: Env, origin?: string) {
 }
 
 const worker = {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async scheduled(_controller: unknown, env: Env, context: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
+    context.waitUntil(syncMarketplaces(env));
+  },
+  async fetch(request: Request, env: Env, context: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
     const url = new URL(request.url);
     const pathname = url.pathname;
     const allowedOrigins = (env.ALLOWED_ORIGINS ?? "http://localhost:3000")
@@ -379,7 +415,7 @@ const worker = {
     }
 
     try {
-      return await handleRequest(request, env, requestOrigin ?? undefined);
+      return await handleRequest(request, env, requestOrigin ?? undefined, context);
     } catch (error) {
       console.error("Inventory API request failed", error);
       return json({ error: "Sunucu hatası. Lütfen daha sonra tekrar deneyin." }, 500, requestOrigin ?? undefined);

@@ -4,6 +4,9 @@ compatibility_date = "2026-12-07"
 workers_dev = true
 preview_urls = false
 
+[triggers]
+crons = ["*/5 * * * *"]
+
 [vars]
 ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000,https://samas-erp.vercel.app"
 
@@ -15,4 +18,4 @@ migrations_dir = "db/migrations"
 remote = true
 
 [secrets]
-required = ["SESSION_SECRET"]
+required = ["SESSION_SECRET", "TRENDYOL_SELLER_ID", "TRENDYOL_API_KEY", "TRENDYOL_API_SECRET"]
