@@ -18,4 +18,4 @@ migrations_dir = "db/migrations"
 remote = true
 
 [secrets]
-required = ["SESSION_SECRET", "TRENDYOL_SELLER_ID", "TRENDYOL_API_KEY", "TRENDYOL_API_SECRET"]
+required = ["SESSION_SECRET", "TRENDYOL_SELLER_ID", "TRENDYOL_API_KEY", "TRENDYOL_API_SECRET", "TRENDYOL_TOKEN"]

@@ -5,6 +5,7 @@ export interface MarketplaceEnv {
   TRENDYOL_SELLER_ID?: string;
   TRENDYOL_API_KEY?: string;
   TRENDYOL_API_SECRET?: string;
+  TRENDYOL_TOKEN?: string;
   HEPSIBURADA_MERCHANT_ID?: string;
   HEPSIBURADA_USERNAME?: string;
   HEPSIBURADA_PASSWORD?: string;
@@ -56,8 +57,8 @@ function trendyolLines(data: unknown, status: "shipped" | "cancelled"): Shipment
 }
 
 async function fetchTrendyol(env: MarketplaceEnv): Promise<ShipmentLine[]> {
-  if (!env.TRENDYOL_SELLER_ID || !env.TRENDYOL_API_KEY || !env.TRENDYOL_API_SECRET) throw new Error("Trendyol API bilgileri yapılandırılmamış.");
-  const authorization = `Basic ${btoa(`${env.TRENDYOL_API_KEY}:${env.TRENDYOL_API_SECRET}`)}`;
+  if (!env.TRENDYOL_SELLER_ID || (!env.TRENDYOL_TOKEN && (!env.TRENDYOL_API_KEY || !env.TRENDYOL_API_SECRET))) throw new Error("Trendyol API bilgileri yapılandırılmamış.");
+  const authorization = `Basic ${env.TRENDYOL_TOKEN || btoa(`${env.TRENDYOL_API_KEY}:${env.TRENDYOL_API_SECRET}`)}`;
   const output: ShipmentLine[] = [];
   for (const status of ["shipped", "cancelled"] as const) {
     for (let page = 0; page < 50; page++) {

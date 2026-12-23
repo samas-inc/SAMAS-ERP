@@ -9,6 +9,7 @@ interface Env {
   TRENDYOL_SELLER_ID?: string;
   TRENDYOL_API_KEY?: string;
   TRENDYOL_API_SECRET?: string;
+  TRENDYOL_TOKEN?: string;
   HEPSIBURADA_MERCHANT_ID?: string;
   HEPSIBURADA_USERNAME?: string;
   HEPSIBURADA_PASSWORD?: string;
