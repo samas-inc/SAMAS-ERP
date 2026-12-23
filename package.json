@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "imapflow": "^2.12.4",
+    "jsbarcode": "^3.12.3",
     "lucide-react": "^1.88.0",
     "mailparser": "^3.15.5",
     "next": "16.5.0",

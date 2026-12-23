@@ -1,49 +1,461 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Check, RefreshCw, Trash2, Unplug } from "lucide-react";
-import { Product } from "@/lib/products";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Copy, ExternalLink, Eye, Package, Printer, RefreshCw, Trash2, Unplug, X } from "lucide-react";
+import JsBarcode from "jsbarcode";
+import { formatCurrency, Product } from "@/lib/products";
+import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
 
-type Mapping = { id: string; marketplace: string; marketplace_sku: string; product_id: string; product_sku: string; product_name: string };
-type Shipment = { id: string; marketplace: string; package_id: string; order_number: string; marketplace_sku: string; quantity: number; status: string; product_sku: string | null; product_name: string | null };
-type Snapshot = { mappings: Mapping[]; products: Pick<Product, "id" | "sku" | "name">[]; unmatched: { marketplace: string; marketplace_sku: string }[]; recent: Shipment[]; sync: { marketplace: string; last_sync_at: string | null; last_error: string | null }[] };
-const empty: Snapshot = { mappings: [], products: [], unmatched: [], recent: [], sync: [] };
-const platform = (value: string) => value === "trendyol" ? "Trendyol" : "Hepsiburada";
+type Marketplace = "trendyol" | "hepsiburada";
+type SummaryPeriod = "daily" | "weekly" | "monthly" | "yearly" | "all";
+type OrderStatus = "new" | "processing" | "shipped" | "delivered" | "cancelled" | "returned";
+type Mapping = { id: string; marketplace: string; marketplace_sku: string; product_sku: string; product_name: string; product_image_url: string | null };
+type OrderLine = {
+  id: string;
+  marketplace: string;
+  package_id: string;
+  order_number: string;
+  marketplace_sku: string;
+  quantity: number;
+  status: string;
+  shipped_at: string | null;
+  cancelled_at: string | null;
+  stock_deducted: number;
+  updated_at: string;
+  product_sku: string | null;
+  product_name: string | null;
+  product_image_url: string | null;
+  order_date: string | null;
+  customer_name: string | null;
+  cargo_company: string | null;
+  tracking_number: string | null;
+  tracking_url: string | null;
+  barcode: string | null;
+  marketplace_product_name: string | null;
+  unit_price_cents: number | null;
+  discount_cents: number | null;
+  package_total_cents: number | null;
+  delivery_address: string | null;
+  shipment_number: string | null;
+};
+type ReturnLine = { id: string; claim_id: string; claim_item_id: string; order_package_id: string | null; order_number: string; marketplace_sku: string | null; product_name: string | null; quantity: number; unit_price_cents: number | null; status: string; order_date: string | null; claim_date: string | null; customer_name: string | null; cargo_company: string | null; tracking_number: string | null; tracking_url: string | null; product_id: string | null; product_sku: string | null; erp_product_name: string | null; product_image_url: string | null };
+type CatalogProduct = { id: string; marketplace: string; content_id: string; product_main_id: string | null; marketplace_sku: string; seller_stock_code: string | null; barcode: string | null; title: string; image_url: string | null; is_active: number; is_archived: number; quantity: number | null; sale_price_cents: number | null; product_id: string | null; product_sku: string | null; product_name: string | null; product_image_url: string | null };
+type Snapshot = {
+  marketplace: string;
+  mappings: Mapping[];
+  products: Pick<Product, "id" | "sku" | "name" | "imageUrl">[];
+  unmatched: { marketplace: string; marketplace_sku: string }[];
+  orders: OrderLine[];
+  catalog: CatalogProduct[];
+  catalogSummary: { total: number; active: number };
+  returns: ReturnLine[];
+  sync: { marketplace: string; last_sync_at: string | null; last_error: string | null }[];
+};
+
+const empty: Snapshot = { marketplace: "trendyol", mappings: [], products: [], unmatched: [], orders: [], catalog: [], catalogSummary: { total: 0, active: 0 }, returns: [], sync: [] };
+const marketplaces: Marketplace[] = ["trendyol", "hepsiburada"];
+const statusTabs: { id: OrderStatus; label: string }[] = [
+  { id: "new", label: "Yeni" },
+  { id: "processing", label: "İşleme alınanlar" },
+  { id: "shipped", label: "Kargodakiler" },
+  { id: "delivered", label: "Teslim edilenler" },
+  { id: "cancelled", label: "İptal edilenler" },
+  { id: "returned", label: "İadeler" },
+];
+const platformName = (value: string) => value === "trendyol" ? "Trendyol" : "Hepsiburada";
+const normalizedStatus = (status: string): OrderStatus => status === "open" ? "new" : status as OrderStatus;
+const packageCount = (orders: OrderLine[]) => new Set(orders.map((order) => order.package_id || order.id)).size;
+function isInSummaryPeriod(value: string | null, period: SummaryPeriod, year: number, now = new Date()) {
+  if (period === "all") return true;
+  if (!value) return false;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return false;
+  if (period === "yearly") return date.getFullYear() === year;
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (period === "daily") return date >= start && date < new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
+  if (period === "weekly") {
+    const monday = new Date(start);
+    monday.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+    const nextMonday = new Date(monday);
+    nextMonday.setDate(monday.getDate() + 7);
+    return date >= monday && date < nextMonday;
+  }
+  return date >= new Date(now.getFullYear(), now.getMonth(), 1) && date < new Date(now.getFullYear(), now.getMonth() + 1, 1);
+}
 
 export function MarketplaceMappingPage() {
-  const [data, setData] = useState(empty); const [selected, setSelected] = useState<Record<string, string>>({});
-  const [manualMarketplace, setManualMarketplace] = useState("trendyol"); const [manualSku, setManualSku] = useState("");
-  const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(true); const [error, setError] = useState(""); const [notice, setNotice] = useState("");
-  const load = useCallback(async () => { const r = await fetch("/api/marketplace-mappings", { cache: "no-store" }); const v = await r.json() as Snapshot & { error?: string }; if (!r.ok) throw new Error(v.error || "Pazaryeri bilgileri alınamadı."); setData(v); return v; }, []);
-  useEffect(() => { void load().catch((e: unknown) => setError(e instanceof Error ? e.message : "Yükleme başarısız.")).finally(() => setLoading(false)); }, [load]);
-  async function post(body?: unknown) { const r = await fetch(body ? "/api/marketplace-mappings" : "/api/marketplaces/sync", { method: "POST", headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined }); const v = await r.json() as Snapshot & { error?: string }; if (!r.ok) throw new Error(v.error || "İşlem başarısız."); if (!body) setData(v); }
-  async function run(action: () => Promise<void>) { setBusy(true); setError(""); setNotice(""); try { await action(); } catch (e) { setError(e instanceof Error ? e.message : "İşlem başarısız."); } finally { setBusy(false); } }
-  const save = (marketplace: string, sku: string) => run(async () => { await post({ marketplace, marketplaceSku: sku, productId: selected[`${marketplace}:${sku}`] }); await load(); setNotice("Ürün eşleştirildi."); });
+  const [marketplace, setMarketplace] = useState<Marketplace>("trendyol");
+  const [status, setStatus] = useState<OrderStatus>("new");
+  const [data, setData] = useState<Snapshot>(empty);
+  const [ordersByMarketplace, setOrdersByMarketplace] = useState<Record<Marketplace, OrderLine[]>>({ trendyol: [], hepsiburada: [] });
+  const [summaryPeriod, setSummaryPeriod] = useState<SummaryPeriod>("daily");
+  const [summaryYear, setSummaryYear] = useState(new Date().getFullYear());
+  const [activeOrder, setActiveOrder] = useState<OrderLine | null>(null);
+  const [selected, setSelected] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [stickerOrder, setStickerOrder] = useState<OrderLine | null>(null);
+  const [selectedStickerPackages, setSelectedStickerPackages] = useState<string[]>([]);
+  const [bulkStickerOrders, setBulkStickerOrders] = useState<OrderLine[]>([]);
+  const [printedStickerPackages, setPrintedStickerPackages] = useState<string[]>([]);
+  const [printedStickersLoaded, setPrintedStickersLoaded] = useState(false);
+
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem("samas-marketplace-printed-stickers");
+      if (stored) setPrintedStickerPackages(JSON.parse(stored) as string[]);
+    } catch { /* Ignore damaged local print history. */ }
+    setPrintedStickersLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!printedStickersLoaded) return;
+    try { localStorage.setItem("samas-marketplace-printed-stickers", JSON.stringify(printedStickerPackages)); } catch { /* Print badges remain visible for this session. */ }
+  }, [printedStickerPackages, printedStickersLoaded]);
+
+  const markStickersPrinted = useCallback((orders: OrderLine[]) => {
+    const keys = orders.map((order) => `${order.marketplace}:${order.package_id || order.id}`);
+    setPrintedStickerPackages((current) => [...new Set([...current, ...keys])]);
+  }, []);
+  const stickerBarcodeRef = useCallback((element: SVGSVGElement | null) => {
+    if (!element || !stickerOrder?.tracking_number) return;
+    try {
+      JsBarcode(element, stickerOrder.tracking_number, { format: "CODE128", displayValue: true, fontSize: 13, height: 58, margin: 4 });
+      window.onafterprint = () => { markStickersPrinted([stickerOrder]); setStickerOrder(null); };
+      window.setTimeout(() => window.print(), 250);
+    } catch {
+      setError("Kargo takip numarasından barkod oluşturulamadı.");
+      setStickerOrder(null);
+    }
+  }, [markStickersPrinted, stickerOrder]);
+
+  useEffect(() => {
+    if (!bulkStickerOrders.length) return;
+    const timer = window.setTimeout(() => {
+      try {
+        document.querySelectorAll<SVGSVGElement>(".bulk-sticker-barcode").forEach((element) => {
+          const trackingNumber = element.dataset.trackingNumber;
+          if (trackingNumber) JsBarcode(element, trackingNumber, { format: "CODE128", displayValue: true, fontSize: 12, height: 48, margin: 3 });
+        });
+        window.onafterprint = () => { markStickersPrinted(bulkStickerOrders); setBulkStickerOrders([]); };
+        window.print();
+      } catch {
+        setError("Toplu kargo barkodları oluşturulamadı.");
+        setBulkStickerOrders([]);
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [bulkStickerOrders, markStickersPrinted]);
+
+  const load = useCallback(async (selectedMarketplace: Marketplace) => {
+    const response = await fetch(`/api/marketplace-mappings?marketplace=${selectedMarketplace}`, { cache: "no-store" });
+    const result = await response.json() as Snapshot & { error?: string };
+    if (!response.ok) throw new Error(result.error || "Pazaryeri bilgileri alınamadı.");
+    setData(result);
+    setOrdersByMarketplace((current) => ({ ...current, [selectedMarketplace]: result.orders }));
+    return result;
+  }, []);
+
+  useEffect(() => {
+    const otherMarketplace: Marketplace = marketplace === "trendyol" ? "hepsiburada" : "trendyol";
+    let cancelled = false;
+    void fetch(`/api/marketplace-mappings?marketplace=${otherMarketplace}`, { cache: "no-store" })
+      .then(async (response) => response.ok ? await response.json() as Snapshot : null)
+      .then((result) => { if (result && !cancelled) setOrdersByMarketplace((current) => ({ ...current, [otherMarketplace]: result.orders })); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [marketplace]);
+
+  const summaryYears = [...new Set(Object.values(ordersByMarketplace).flatMap((orders) => orders.map((order) => order.order_date ? new Date(order.order_date).getFullYear() : null).filter((year): year is number => year !== null && Number.isFinite(year))))].sort((a, b) => b - a);
+  if (!summaryYears.includes(new Date().getFullYear())) summaryYears.unshift(new Date().getFullYear());
+  const filteredMarketplaceOrderCounts = (Object.keys(ordersByMarketplace) as Marketplace[]).reduce((counts, name) => {
+    counts[name] = packageCount(ordersByMarketplace[name].filter((order) => isInSummaryPeriod(order.order_date, summaryPeriod, summaryYear)));
+    return counts;
+  }, { trendyol: 0, hepsiburada: 0 } as Record<Marketplace, number>);
+
+  useEffect(() => {
+    setLoading(true);
+    setError("");
+    void load(marketplace)
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Yükleme başarısız."))
+      .finally(() => setLoading(false));
+  }, [load, marketplace]);
+
+  const visibleOrders = useMemo(
+    () => data.orders.filter((order) => normalizedStatus(order.status) === status),
+    [data.orders, status],
+  );
+  const visiblePackages = useMemo(() => {
+    const groups = new Map<string, { key: string; order: OrderLine; lines: OrderLine[] }>();
+    for (const line of visibleOrders) {
+      const key = line.package_id || line.id;
+      const group = groups.get(key) || { key, order: line, lines: [] };
+      group.lines.push(line);
+      groups.set(key, group);
+    }
+    return [...groups.values()];
+  }, [visibleOrders]);
+  const visibleReturns = useMemo(() => data.returns, [data.returns]);
+  const selectedVisibleStickerPackages = selectedStickerPackages.filter((key) => visiblePackages.some((item) => item.key === key));
+  const counts = useMemo(() => Object.fromEntries(statusTabs.map((tab) => [
+    tab.id,
+    tab.id === "returned"
+      ? new Set(data.returns.map((item) => item.claim_id)).size
+      : new Set(data.orders.filter((order) => normalizedStatus(order.status) === tab.id).map((order) => order.package_id)).size,
+  ])) as Record<OrderStatus, number>, [data.orders, data.returns]);
+  const syncStatus = data.sync.find((item) => item.marketplace === marketplace);
+  const activePackageLines = activeOrder ? data.orders.filter((order) => order.package_id === activeOrder.package_id) : [];
+  const activePackageHasLoona = activePackageLines.some((line) => Boolean(line.product_name) && (line.product_name + " " + (line.product_sku || "")).toLocaleLowerCase("tr-TR").includes("loona"));
+  const activePackageTotal = activePackageLines.reduce((sum, order) => sum + (order.unit_price_cents ?? 0) * order.quantity, 0);
+  const closeOrder = useCallback(() => setActiveOrder(null), []);
+  const copyValue = async (value: string | null | undefined, label: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice(`${label} kopyalandı.`);
+    } catch {
+      setError(`${label} kopyalanamadı.`);
+    }
+  };
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await action();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "İşlem başarısız.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const save = (sku: string) => run(async () => {
+    const key = `${marketplace}:${sku}`;
+    const response = await fetch("/api/marketplace-mappings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ marketplace, marketplaceSku: sku, productId: selected[key] }),
+    });
+    const result = await response.json() as { error?: string };
+    if (!response.ok) throw new Error(result.error || "Eşleştirme kaydedilemedi.");
+    await load(marketplace);
+    setNotice("Ürün eşleştirildi.");
+  });
+
   const sync = () => run(async () => {
     const before = data.sync.map((item) => `${item.marketplace}:${item.last_sync_at}:${item.last_error}`).join("|");
-    const r = await fetch("/api/marketplaces/sync", { method: "POST" });
-    const result = await r.json() as { error?: string };
-    if (!r.ok) throw new Error(result.error || "Senkronizasyon başlatılamadı.");
-    setNotice("Pazaryerleri kontrol ediliyor…");
-    for (let attempt = 0; attempt < 10; attempt++) {
+    const response = await fetch("/api/marketplaces/sync", { method: "POST" });
+    const result = await response.json() as { error?: string };
+    if (!response.ok) throw new Error(result.error || "Eşitleme başlatılamadı.");
+
+    let changed = false;
+    for (let attempt = 0; attempt < 15; attempt++) {
       await new Promise((resolve) => window.setTimeout(resolve, 2000));
-      const latest = await load();
+      const latest = await load(marketplace);
       const current = latest.sync.map((item) => `${item.marketplace}:${item.last_sync_at}:${item.last_error}`).join("|");
-      if (current !== before) break;
+      if (current !== before) {
+        changed = true;
+        break;
+      }
     }
-    setNotice("Kontrol tamamlandı. Son senkronizasyon durumları yukarıda.");
+    setNotice(changed ? "Sipariş ve bağlantı durumu yenilendi." : "Eşitleme isteği gönderildi; sonuç bağlantı durumunda görünecek.");
   });
-  const remove = (id: string) => run(async () => { const r = await fetch(`/api/marketplace-mappings/${id}`, { method: "DELETE" }); const v = await r.json() as { error?: string }; if (!r.ok) throw new Error(v.error || "Silinemedi."); await load(); });
-  return <div className="marketplace-page">
-    <section className="catalog-panel"><div className="catalog-heading"><div><h2><Unplug size={17}/> Pazaryeri bağlantıları</h2><p>Platform SKU’larını ERP ürünlerine eşleştir. Stok kargoya teslim edilince güncellenir.</p></div><button className="secondary-button" disabled={busy} onClick={() => void sync()}><RefreshCw size={15}/> Şimdi eşitle</button></div>
-      <div className="marketplace-sync-grid">{["trendyol", "hepsiburada"].map((name) => { const s = data.sync.find((x) => x.marketplace === name); return <article key={name}><strong>{platform(name)}</strong><span>{s?.last_sync_at ? `Son kontrol: ${new Date(s.last_sync_at).toLocaleString("tr-TR")}` : "Henüz kontrol edilmedi"}</span>{s?.last_error && <small role="alert">{s.last_error}</small>}</article>; })}</div>
-      <div className="marketplace-help"><strong>Kimlik bilgileri gerekir</strong><p>Mağaza API bilgileri Cloudflare Worker secrets içine eklenmeli. Sayfanın altındaki komutlarda secret adları listeleniyor.</p></div></section>
-    <section className="catalog-panel"><div className="catalog-heading"><div><h2>Eşleşmeyen ürün kodları <span className="table-count">{data.unmatched.length}</span></h2><p>Siparişlerde görünen her pazaryeri SKU’sunu ERP ürününe bağla.</p></div></div>
-      {error && <div className="marketplace-message error" role="alert">{error}</div>}{notice && <div className="marketplace-message success" role="status"><Check size={15}/>{notice}</div>}
-      <form className="marketplace-manual-form" onSubmit={(event) => { event.preventDefault(); if (manualSku.trim()) void run(async () => { await post({ marketplace: manualMarketplace, marketplaceSku: manualSku.trim(), productId: selected[`manual:${manualMarketplace}`] }); await load(); setManualSku(""); setNotice("Ürün eşleştirildi."); }); }}><label><span>Pazaryeri</span><select value={manualMarketplace} onChange={(e) => setManualMarketplace(e.target.value)}><option value="trendyol">Trendyol</option><option value="hepsiburada">Hepsiburada</option></select></label><label><span>Pazaryeri ürün kodu (SKU)</span><input value={manualSku} onChange={(e) => setManualSku(e.target.value)} maxLength={120} placeholder="Örn. platformdaki stok kodu" required /></label><label><span>ERP ürünü</span><select value={selected[`manual:${manualMarketplace}`] || ""} onChange={(e) => setSelected((s) => ({ ...s, [`manual:${manualMarketplace}`]: e.target.value }))}><option value="">Ürün seç</option>{data.products.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.sku}</option>)}</select></label><button className="primary-button" disabled={busy || !selected[`manual:${manualMarketplace}`]}>Eşleştirme ekle</button></form>
-      {loading ? <div className="marketplace-empty">Yükleniyor…</div> : data.unmatched.length ? <div className="marketplace-mapping-list">{data.unmatched.map(({ marketplace, marketplace_sku }) => <div className="marketplace-map-row" key={`${marketplace}:${marketplace_sku}`}><div><span>{platform(marketplace)}</span><strong>{marketplace_sku}</strong></div><select value={selected[`${marketplace}:${marketplace_sku}`] || ""} onChange={(e) => setSelected((s) => ({ ...s, [`${marketplace}:${marketplace_sku}`]: e.target.value }))}><option value="">ERP ürünü seç</option>{data.products.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.sku}</option>)}</select><button className="primary-button" disabled={busy || !selected[`${marketplace}:${marketplace_sku}`]} onClick={() => void save(marketplace, marketplace_sku)}>Eşleştir</button></div>)}</div> : <div className="marketplace-empty">Şu anda eşleşmeyen ürün yok. İlk siparişler geldiğinde burada görünürler.</div>}</section>
-    <section className="catalog-panel"><div className="catalog-heading"><div><h2>Aktif eşleştirmeler <span className="table-count">{data.mappings.length}</span></h2></div></div>{data.mappings.length ? <div className="marketplace-table-wrap"><table className="product-table"><thead><tr><th>PLATFORM</th><th>PAZARYERİ SKU</th><th>ERP ÜRÜNÜ</th><th></th></tr></thead><tbody>{data.mappings.map((m) => <tr key={m.id}><td>{platform(m.marketplace)}</td><td>{m.marketplace_sku}</td><td>{m.product_name} · {m.product_sku}</td><td><button className="row-action" disabled={busy} onClick={() => void remove(m.id)} aria-label="Eşleştirmeyi kaldır"><Trash2 size={15}/></button></td></tr>)}</tbody></table></div> : <div className="marketplace-empty">Henüz eşleştirme yok.</div>}</section>
-    <section className="catalog-panel"><div className="catalog-heading"><div><h2>Son sipariş kalemleri <span className="table-count">{data.recent.length}</span></h2><p>Kargo teslimi ve iptal durumu</p></div></div>{data.recent.length ? <div className="marketplace-table-wrap"><table className="product-table"><thead><tr><th>PLATFORM</th><th>SİPARİŞ / PAKET</th><th>ÜRÜN KODU</th><th>MİKTAR</th><th>DURUM</th><th>ERP ÜRÜNÜ</th></tr></thead><tbody>{data.recent.map((x) => <tr key={x.id}><td>{platform(x.marketplace)}</td><td>{x.order_number || x.package_id}</td><td>{x.marketplace_sku}</td><td>{x.quantity}</td><td>{x.status === "shipped" ? "Stok düşüldü · kargoda" : x.status === "cancelled" ? "İptal edildi" : "Bekliyor"}</td><td>{x.product_name ? `${x.product_name} · ${x.product_sku}` : "Eşleştirme gerekli"}</td></tr>)}</tbody></table></div> : <div className="marketplace-empty">Henüz sipariş yok.</div>}</section>
-    <section className="catalog-panel marketplace-setup"><div className="catalog-heading"><div><h2>Cloudflare secret isimleri</h2><p>Gerçek değerleri sohbete veya kaynak koda yazmadan terminalde gir.</p></div></div><pre>{"wrangler secret put TRENDYOL_SELLER_ID\nwrangler secret put TRENDYOL_API_KEY\nwrangler secret put TRENDYOL_API_SECRET\nwrangler secret put HEPSIBURADA_MERCHANT_ID\nwrangler secret put HEPSIBURADA_USERNAME\nwrangler secret put HEPSIBURADA_PASSWORD\nwrangler deploy"}</pre><p>Yerel kullanım için Worker secret’larını yerel Wrangler ortamına da ekle.</p></section>
-  </div>;
+
+  const remove = (id: string) => run(async () => {
+    const response = await fetch(`/api/marketplace-mappings/${id}`, { method: "DELETE" });
+    const result = await response.json() as { error?: string };
+    if (!response.ok) throw new Error(result.error || "Eşleştirme kaldırılamadı.");
+    await load(marketplace);
+    setNotice("Eşleştirme kaldırıldı.");
+  });
+
+  return (
+    <div className="marketplace-page">
+      <section className="marketplace-overview-panel" aria-label="Pazaryeri sipariş özeti">
+        <div className="marketplace-summary-periods" role="group" aria-label="Sipariş özeti tarih filtresi">
+          {([{ id: "daily", label: "Günlük" }, { id: "weekly", label: "Haftalık" }, { id: "monthly", label: "Aylık" }, { id: "yearly", label: "Yıllık" }, { id: "all", label: "Tüm zamanlar" }] as { id: SummaryPeriod; label: string }[]).map((period) => <button key={period.id} className={summaryPeriod === period.id ? "active" : ""} onClick={() => setSummaryPeriod(period.id)} aria-pressed={summaryPeriod === period.id}>{period.label}</button>)}
+          {summaryPeriod === "yearly" && <select aria-label="Yıl seç" value={summaryYear} onChange={(event) => setSummaryYear(Number(event.target.value))}>{summaryYears.map((year) => <option key={year} value={year}>{year}</option>)}</select>}
+        </div>
+        <div className="marketplace-order-overview">
+          <article className="marketplace-order-overview-total"><span>Toplam sipariş</span><strong>{filteredMarketplaceOrderCounts.trendyol + filteredMarketplaceOrderCounts.hepsiburada}</strong><small>{summaryPeriod === "yearly" ? `${summaryYear} yılı` : summaryPeriod === "all" ? "Tüm zamanlar" : "Seçili dönem"}</small></article>
+          <article><span>Trendyol</span><strong>{filteredMarketplaceOrderCounts.trendyol}</strong><small>Sipariş paketi</small></article>
+          <article><span>Hepsiburada</span><strong>{filteredMarketplaceOrderCounts.hepsiburada}</strong><small>Sipariş paketi</small></article>
+        </div>
+      </section>
+      <section className="catalog-panel">
+        <nav className="marketplace-tabs" aria-label="Pazaryeri seçimi">
+          {marketplaces.map((name) => {
+            const sync = data.sync.find((item) => item.marketplace === name);
+            return (
+              <button key={name} className={marketplace === name ? "active" : ""} onClick={() => { setMarketplace(name); setStatus("new"); }} aria-pressed={marketplace === name}>
+                <span>{platformName(name)}</span>
+                <small className={sync?.last_error ? "error" : "ok"}>{sync?.last_error ? "Bağlantı sorunu" : sync?.last_sync_at ? "Bağlı" : "Kontrol bekliyor"}</small>
+              </button>
+            );
+          })}
+        </nav>
+        <div className="marketplace-heading">
+          <div>
+            <h2><Unplug size={17} /> {platformName(marketplace)} siparişleri</h2>
+            <p>{syncStatus?.last_sync_at ? `Son başarılı eşitleme: ${new Date(syncStatus.last_sync_at).toLocaleString("tr-TR")}` : "Henüz başarılı eşitleme yok"}</p>
+            {marketplace === "trendyol" && <small className="marketplace-catalog-summary">Trendyol kataloğu: {data.catalogSummary.total} ürün · {data.catalogSummary.active} aktif</small>}
+            {syncStatus?.last_error && <small className="marketplace-connection-error" role="alert">{syncStatus.last_error}</small>}
+          </div>
+          <button className="secondary-button" disabled={busy} onClick={() => void sync()}>
+            <RefreshCw size={15} /> {busy ? "Eşitleniyor…" : "Şimdi eşitle"}
+          </button>
+        </div>
+      </section>
+
+      <section className="catalog-panel">
+        <div className="marketplace-status-tabs" role="tablist" aria-label={`${platformName(marketplace)} sipariş durumu`}>
+          {statusTabs.map((tab) => (
+            <button key={tab.id} className={status === tab.id ? "active" : ""} onClick={() => setStatus(tab.id)} role="tab" aria-selected={status === tab.id}>
+              {tab.label}<span>{counts[tab.id]}</span>
+            </button>
+          ))}
+        </div>
+        {marketplace === "trendyol" && <p className="marketplace-data-window">Trendyol API’sinde erişilebilen son 30 günlük siparişler gösterilir.</p>}
+        {error && <div className="marketplace-message error" role="alert">{error}</div>}
+        {notice && <div className="marketplace-message success" role="status"><Check size={15} />{notice}</div>}
+        {loading ? <div className="marketplace-empty">Yükleniyor…</div> : status === "returned" ? (
+          visibleReturns.length ? <div className="marketplace-return-cards">{visibleReturns.map((item) => <article className="marketplace-return-card" key={item.id}>
+            <div className="marketplace-order-card-head"><div><span className="marketplace-return-state">{item.status}</span><button className="marketplace-copy-value" onClick={() => void copyValue(item.order_number, "Sipariş numarası")}><strong>Sipariş {item.order_number}</strong><Copy size={14} /></button></div><small>{item.claim_date ? new Date(item.claim_date).toLocaleString("tr-TR") : "İade tarihi yok"}</small></div>
+            <div className="marketplace-return-body"><div className="marketplace-product-cell">{item.product_image_url ? <img src={item.product_image_url} alt="" loading="lazy" /> : <span className="marketplace-product-image-empty"><Package size={15} /></span>}<span><strong>{item.erp_product_name || item.product_name || item.marketplace_sku || "Ürün bilgisi yok"}</strong><small>{item.marketplace_sku || ""} · {item.quantity} adet</small></span></div>
+              <div className="marketplace-order-card-meta"><span><small>Müşteri</small><button className="marketplace-copy-value" onClick={() => void copyValue(item.customer_name, "Müşteri adı")}>{item.customer_name || "—"}<Copy size={13} /></button></span><span><small>Kargo</small><strong>{item.cargo_company || "—"}</strong></span><span><small>Takip numarası</small><strong>{item.tracking_number || "—"}</strong></span><span><small>İade tutarı</small><strong>{formatCurrency(item.unit_price_cents === null ? null : item.unit_price_cents * item.quantity)}</strong></span></div>
+              <p className="marketplace-return-note">İade stoğu otomatik değiştirilmez. Stok girişini manuel kaydedebilirsiniz.</p>
+            </div>
+          </article>)}</div> : <div className="marketplace-empty">İade kaydı bulunamadı.</div>
+        ) : visiblePackages.length ? <>
+          <div className="marketplace-bulk-sticker-bar"><label><input type="checkbox" checked={visiblePackages.filter(({ order }) => Boolean(order.tracking_number)).every(({ key }) => selectedVisibleStickerPackages.includes(key)) && visiblePackages.some(({ order }) => Boolean(order.tracking_number))} onChange={(event) => setSelectedStickerPackages(event.target.checked ? visiblePackages.filter(({ order }) => Boolean(order.tracking_number)).map(({ key }) => key) : selectedStickerPackages.filter((key) => !visiblePackages.some((item) => item.key === key)))} /> Tüm kargo barkodu olanları seç</label><button className="secondary-button" disabled={!selectedVisibleStickerPackages.length || busy} onClick={() => setBulkStickerOrders(visiblePackages.filter(({ key, order }) => selectedVisibleStickerPackages.includes(key) && order.tracking_number).map(({ order }) => order))}><Printer size={15} /> Seçilenleri yazdır ({selectedVisibleStickerPackages.length})</button></div>
+          <div className="marketplace-order-cards">{visiblePackages.map(({ key, order, lines }) => {
+          const fallbackTotal = lines.reduce((sum, line) => sum + (line.unit_price_cents ?? 0) * line.quantity, 0);
+          const packageTotal = order.package_total_cents ?? fallbackTotal;
+          const hasLoonaMatch = lines.some((line) => Boolean(line.product_name) && (line.product_name + " " + (line.product_sku || "")).toLocaleLowerCase("tr-TR").includes("loona"));
+          const stickerWasPrinted = printedStickerPackages.includes(`${order.marketplace}:${order.package_id || order.id}`);
+          return <article className={`marketplace-order-card${stickerWasPrinted ? " is-sticker-printed" : ""}`} key={key}>
+            <header className="marketplace-order-card-head">
+              <div className="marketplace-order-number-block"><small>Sipariş numarası</small><button className="marketplace-copy-value" onClick={() => void copyValue(order.order_number, "Sipariş numarası")}><strong>{order.order_number || order.package_id}</strong><Copy size={14} /></button></div>
+              <div className="marketplace-order-head-detail"><small>Sipariş tarihi</small><strong>{order.order_date ? new Date(order.order_date).toLocaleString("tr-TR") : "Tarih yok"}</strong></div>
+              <div className="marketplace-order-head-detail"><small>Paket numarası</small><strong>{order.package_id}</strong></div>
+              <span className={"marketplace-order-status status-" + normalizedStatus(order.status)}>{statusTabs.find((tab) => tab.id === normalizedStatus(order.status))?.label}</span>{stickerWasPrinted && <span className="marketplace-printed-badge">Sticker yazdırıldı</span>}
+            </header>
+            <div className="marketplace-order-card-layout">
+              <section className="marketplace-order-card-section marketplace-order-card-products"><h3>Sipariş içeriği</h3><div className="marketplace-order-card-items">{lines.map((line) => <div className="marketplace-order-card-item" key={line.id}>{line.product_image_url ? <img src={line.product_image_url} alt="" loading="lazy" /> : <span className="marketplace-product-image-empty"><Package size={16} /></span>}<div><strong>{line.product_name || line.marketplace_product_name || "Ürün adı yok"}</strong><small>ERP stok kodu: {line.product_sku || "Eşleştirilmedi"}</small><small>Barkod: {line.barcode || line.marketplace_sku} · {line.quantity} adet</small></div><b>{formatCurrency(line.unit_price_cents === null ? null : line.unit_price_cents * line.quantity)}</b></div>)}</div></section>
+              <section className="marketplace-order-card-section marketplace-order-card-buyer"><h3>Alıcı</h3><button className="marketplace-copy-value" onClick={() => void copyValue(order.customer_name, "Müşteri adı")}>{order.customer_name || "Müşteri adı yok"}<Copy size={13} /></button>
+                {hasLoonaMatch && order.delivery_address && <button className="marketplace-address-copy" onClick={() => void copyValue(order.delivery_address, "Teslimat adresi")}><span><small>Teslimat adresi</small>{order.delivery_address}</span><Copy size={15} /></button>}
+              </section>
+              <section className="marketplace-order-card-section marketplace-order-card-summary"><h3>Sipariş özeti</h3><div><span>Kargo firması</span><strong>{order.cargo_company || "—"}</strong></div><div><span>Kargolama tarihi</span><strong>{order.shipped_at ? new Date(order.shipped_at).toLocaleString("tr-TR") : "—"}</strong></div><div><span>İndirim</span><strong>{formatCurrency(order.discount_cents)}</strong></div><div className="marketplace-order-total"><span>Sipariş tutarı</span><strong>{formatCurrency(packageTotal)}</strong></div>{order.tracking_number && <div><span>Kargo takip no</span><strong>{order.tracking_number}</strong></div>}</section>
+            </div>
+              <footer className="marketplace-order-card-actions">{order.tracking_number && <label className="marketplace-sticker-select"><input type="checkbox" checked={selectedStickerPackages.includes(key)} onChange={(event) => setSelectedStickerPackages((current) => event.target.checked ? [...new Set([...current, key])] : current.filter((item) => item !== key))} /> Etikete ekle</label>}<button className="secondary-button" onClick={() => setActiveOrder(order)}><Eye size={14} /> Detayları aç</button>{order.tracking_number && <button className="secondary-button" onClick={() => setStickerOrder(order)}><Printer size={14} /> {stickerWasPrinted ? "Yeniden yazdır" : "Sticker barkod yazdır"}</button>}</footer>
+          </article>;
+        })}</div></> : <div className="marketplace-empty">Bu durumda sipariş yok.</div>}
+
+      </section>
+
+      <section className="catalog-panel">
+        <div className="catalog-heading">
+          <div>
+            <h2>Eşleştirilecek ürünler <span className="table-count">{data.unmatched.length}</span></h2>
+            <p>{platformName(marketplace)} aktif kataloğundan ürün kodlarını ERP ürünlerine bağla. Siparişlerden gelen kayıtlar da listede bulunur.</p>
+          </div>
+        </div>
+        {loading ? <div className="marketplace-empty">Yükleniyor…</div> : data.unmatched.length ? (
+          <div className="marketplace-mapping-list">
+            {data.unmatched.map(({ marketplace_sku }) => {
+              const key = `${marketplace}:${marketplace_sku}`;
+              const marketplaceProduct = data.catalog.find((product) => product.marketplace_sku.toLowerCase() === marketplace_sku.toLowerCase());
+              const selectedProduct = data.products.find((product) => product.id === selected[key]);
+              return (
+                <div className="marketplace-map-row" key={key}>
+                  <div className="marketplace-map-product-info">{marketplaceProduct?.image_url ? <img src={marketplaceProduct.image_url} alt="" loading="lazy" /> : <span className="marketplace-product-image-empty"><Package size={15} /></span>}<span><small>{platformName(marketplace)} · {marketplaceProduct?.is_active ? "Aktif ürün" : "Siparişte görüldü"}</small><strong>Barkod: {marketplace_sku}</strong>{marketplaceProduct?.seller_stock_code && <small>Stok kodu: {marketplaceProduct.seller_stock_code}</small>}{marketplaceProduct?.title && <small>{marketplaceProduct.title}</small>}</span></div>
+                  <div className="marketplace-product-select">
+                    <select value={selected[key] || ""} onChange={(event) => setSelected((current) => ({ ...current, [key]: event.target.value }))}>
+                      <option value="">ERP ürünü seç</option>
+                      {data.products.map((product) => <option key={product.id} value={product.id}>{product.name} · {product.sku}</option>)}
+                    </select>
+                    {selectedProduct && (selectedProduct.imageUrl ? <img src={selectedProduct.imageUrl} alt={selectedProduct.name} loading="lazy" /> : <span className="marketplace-product-image-empty"><Package size={15} /></span>)}
+                  </div>
+                  <button className="primary-button" disabled={busy || !selected[key]} onClick={() => void save(marketplace_sku)}>Eşleştir</button>
+                </div>
+              );
+            })}
+          </div>
+        ) : <div className="marketplace-empty">Eşleştirilmeyi bekleyen ürün yok.</div>}
+      </section>
+
+      <section className="catalog-panel">
+        <div className="catalog-heading"><div><h2>Aktif eşleştirmeler <span className="table-count">{data.mappings.length}</span></h2></div></div>
+        {data.mappings.length ? (
+          <div className="marketplace-table-wrap">
+            <table className="product-table">
+              <thead><tr><th>PAZARYERİ KODU</th><th>ERP ÜRÜNÜ</th><th></th></tr></thead>
+              <tbody>{data.mappings.map((mapping) => (
+                <tr key={mapping.id}>
+                  <td>{mapping.marketplace_sku}</td>
+                  <td><span className="marketplace-product-cell">{mapping.product_image_url ? <img src={mapping.product_image_url} alt="" loading="lazy" /> : <span className="marketplace-product-image-empty"><Package size={15} /></span>}<span>{mapping.product_name} · {mapping.product_sku}</span></span></td>
+                  <td><button className="row-action" disabled={busy} onClick={() => void remove(mapping.id)} aria-label="Eşleştirmeyi kaldır"><Trash2 size={15} /></button></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        ) : <div className="marketplace-empty">Henüz aktif eşleştirme yok.</div>}
+      </section>
+
+      {activeOrder && (
+        <ModalBackdrop onClose={closeOrder}>
+          <section className="product-modal marketplace-order-modal" role="dialog" aria-modal="true" aria-labelledby="marketplace-order-title">
+            <div className="modal-header">
+              <div>
+                <span className="modal-icon"><Package size={18} /></span>
+                <div>
+                  <h2 id="marketplace-order-title">Sipariş {activeOrder.order_number || activeOrder.package_id}</h2>
+                  <p>{platformName(marketplace)} · {statusTabs.find((tab) => tab.id === normalizedStatus(activeOrder.status))?.label}</p>
+                </div>
+              </div>
+              <button className="icon-button" onClick={closeOrder} aria-label="Detay penceresini kapat"><X size={18} /></button>
+            </div>
+            <div className="marketplace-order-detail">
+              <div className="marketplace-order-product">
+                {activeOrder.product_image_url ? <img src={activeOrder.product_image_url} alt={activeOrder.product_name || activeOrder.marketplace_product_name || "Ürün"} /> : <span className="marketplace-order-image-empty"><Package size={25} /></span>}
+                <div>
+                  <strong>{activeOrder.product_name || activeOrder.marketplace_product_name || "Ürün bilgisi"}</strong>
+                  {activeOrder.product_sku && <span>ERP stok kodu: {activeOrder.product_sku}</span>}
+                  <span>Pazaryeri kodu: {activeOrder.marketplace_sku}</span>
+                </div>
+              </div>
+              <div className="product-detail-grid marketplace-order-grid">
+                <div className="product-detail-field"><span>Sipariş numarası</span><button className="marketplace-copy-value" onClick={() => void copyValue(activeOrder.order_number, "Sipariş numarası")}>{activeOrder.order_number || "—"}<Copy size={13} /></button></div>
+                <div className="product-detail-field"><span>Paket numarası</span><strong>{activeOrder.package_id || "—"}</strong></div>
+                <div className="product-detail-field"><span>Sipariş tarihi</span><strong>{activeOrder.order_date ? new Date(activeOrder.order_date).toLocaleString("tr-TR") : "—"}</strong></div>
+                <div className="product-detail-field"><span>Müşteri</span><button className="marketplace-copy-value" onClick={() => void copyValue(activeOrder.customer_name, "Müşteri adı")}>{activeOrder.customer_name || "—"}<Copy size={13} /></button></div>
+                <div className="product-detail-field"><span>Adet</span><strong>{activeOrder.quantity}</strong></div>
+                <div className="product-detail-field"><span>Stok hareketi</span><strong>{activeOrder.stock_deducted ? "Kargoya verildiğinde düşüldü" : "Henüz stok düşmedi"}</strong></div>
+                <div className="product-detail-field"><span>Kargoya teslim</span><strong>{activeOrder.shipped_at ? new Date(activeOrder.shipped_at).toLocaleString("tr-TR") : "—"}</strong></div>
+                <div className="product-detail-field"><span>İptal tarihi</span><strong>{activeOrder.cancelled_at ? new Date(activeOrder.cancelled_at).toLocaleString("tr-TR") : "—"}</strong></div>
+                <div className="product-detail-field"><span>İndirim</span><strong>{formatCurrency(activeOrder.discount_cents)}</strong></div>
+                <div className="product-detail-field"><span>Birim fiyat</span><strong>{formatCurrency(activeOrder.unit_price_cents)}</strong></div>
+                <div className="product-detail-field"><span>Satır toplamı</span><strong>{formatCurrency(activeOrder.unit_price_cents === null ? null : activeOrder.unit_price_cents * activeOrder.quantity)}</strong></div>
+                <div className="product-detail-field"><span>Paket ürün adedi</span><strong>{activePackageLines.reduce((sum, order) => sum + order.quantity, 0)}</strong></div>
+                <div className="product-detail-field"><span>Paket toplamı</span><strong>{formatCurrency(activeOrder.package_total_cents ?? activePackageTotal)}</strong></div>
+                <div className="product-detail-field"><span>Barkod</span><strong>{activeOrder.barcode || "—"}</strong></div>
+                <div className="product-detail-field"><span>Kargo firması</span><strong>{activeOrder.cargo_company || "—"}</strong></div>
+                <div className="product-detail-field product-detail-notes"><span>Kargo takip numarası</span><strong>{activeOrder.tracking_number || "—"}</strong></div>
+                <div className="product-detail-field product-detail-notes"><span>Gönderi numarası</span><strong>{activeOrder.shipment_number || "—"}</strong></div>
+                {activePackageHasLoona && activeOrder.delivery_address && <div className="product-detail-field product-detail-notes marketplace-address-detail"><span>Teslimat adresi</span><button className="marketplace-copy-value" onClick={() => void copyValue(activeOrder.delivery_address, "Teslimat adresi")}>{activeOrder.delivery_address}<Copy size={13} /></button></div>}
+                {activeOrder.tracking_url && <a className="marketplace-tracking-link" href={activeOrder.tracking_url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Kargo takibini aç</a>}
+              </div>
+              {activePackageLines.length > 1 && <div className="marketplace-package-lines"><h3>Paketteki ürünler</h3>{activePackageLines.map((order) => <div key={order.id}><span>{order.marketplace_product_name || order.product_name || order.marketplace_sku}</span><small>{order.quantity} × {formatCurrency(order.unit_price_cents)}</small></div>)}</div>}
+            </div>
+          </section>
+        </ModalBackdrop>
+      )}
+      {stickerOrder?.tracking_number && <div className="marketplace-print-only"><div className="marketplace-print-sticker"><strong>PAZARYERİ GÖNDERİ ETİKETİ</strong><span>Sipariş: {stickerOrder.order_number}</span><span>Müşteri: {stickerOrder.customer_name || "—"}</span><span>{stickerOrder.product_name || stickerOrder.marketplace_product_name || stickerOrder.marketplace_sku} · {stickerOrder.quantity} adet</span><span>{stickerOrder.delivery_address || "Teslimat adresi belirtilmemiş"}</span><svg ref={stickerBarcodeRef} /><small>Kargo takip no: {stickerOrder.tracking_number}</small></div></div>}
+      {bulkStickerOrders.length > 0 && <div className="marketplace-print-only marketplace-bulk-print">{bulkStickerOrders.map((order) => <div className="marketplace-print-sticker" key={order.id}><strong>PAZARYERİ GÖNDERİ ETİKETİ</strong><span>Sipariş: {order.order_number}</span><span>Müşteri: {order.customer_name || "—"}</span><span>{order.product_name || order.marketplace_product_name || order.marketplace_sku} · {order.quantity} adet</span><span>{order.delivery_address || "Teslimat adresi belirtilmemiş"}</span><svg className="bulk-sticker-barcode" data-tracking-number={order.tracking_number || ""} /><small>Kargo takip no: {order.tracking_number}</small></div>)}</div>}
+    </div>
+  );
 }

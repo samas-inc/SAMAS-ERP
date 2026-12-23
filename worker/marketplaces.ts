@@ -1,4 +1,4 @@
-import type { D1Database } from "@cloudflare/workers-types";
+import type { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 
 export interface MarketplaceEnv {
   DB: D1Database;
@@ -17,12 +17,35 @@ type ShipmentLine = {
   orderNumber: string;
   sku: string;
   quantity: number;
-  status: "shipped" | "cancelled";
+  status: "new" | "processing" | "shipped" | "delivered" | "cancelled";
   occurredAt: string;
+  orderDate: string | null;
+  customerName: string | null;
+  cargoCompany: string | null;
+  trackingNumber: string | null;
+  trackingUrl: string | null;
+  barcode: string | null;
+  productName: string | null;
+  unitPriceCents: number | null;
+  discountCents: number | null;
+  packageTotalCents: number | null;
+  deliveryAddress: string | null;
+  shipmentNumber: string | null;
 };
 
 const asObject = (v: unknown): Record<string, unknown> => v && typeof v === "object" ? v as Record<string, unknown> : {};
 const str = (v: unknown) => v == null ? "" : String(v);
+const nonEmpty = (value: unknown) => str(value).trim() || null;
+function isoDate(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  const numeric = Number(value);
+  const date = Number.isFinite(numeric) && numeric > 0 ? new Date(numeric) : new Date(str(value));
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+function cents(value: unknown): number | null {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? Math.round(amount * 100) : null;
+}
 
 async function stableId(value: string) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
@@ -36,7 +59,7 @@ async function marketplaceFetch(url: string, authorization: string, userAgent: s
   return await response.json() as unknown;
 }
 
-function trendyolLines(data: unknown, status: "shipped" | "cancelled"): ShipmentLine[] {
+function trendyolLines(data: unknown, status: ShipmentLine["status"]): ShipmentLine[] {
   const root = asObject(data);
   const packages = Array.isArray(root.content) ? root.content : Array.isArray(root) ? root : [];
   const result: ShipmentLine[] = [];
@@ -48,34 +71,92 @@ function trendyolLines(data: unknown, status: "shipped" | "cancelled"): Shipment
     for (const rawLine of lines) {
       const line = asObject(rawLine);
       const quantity = Number(line.quantity ?? line.orderLineItemQuantity);
-      const sku = str(line.stockCode ?? line.barcode);
+      const sku = nonEmpty(line.barcode) || str(line.stockCode);
       const lineId = str(line.lineId ?? line.orderLineId ?? line.id);
-      if (packageId && lineId && sku && quantity > 0) result.push({ packageId, lineId, orderNumber, sku, quantity, status, occurredAt: new Date(Number(pack.packageLastModifiedDate ?? pack.lastModifiedDate ?? Date.now())).toISOString() });
+    const histories = Array.isArray(pack.packageHistories) ? pack.packageHistories.map(asObject) : [];
+    const shippedHistory = histories.find((history) => str(history.status).toLowerCase() === "shipped");
+    const rawDate = status === "shipped" || status === "delivered"
+      ? shippedHistory?.createdDate ?? pack.originShipmentDate ?? pack.packageLastModifiedDate ?? pack.lastModifiedDate
+      : pack.packageLastModifiedDate ?? pack.lastModifiedDate;
+    const numericDate = Number(rawDate);
+    const occurredAt = Number.isFinite(numericDate) && numericDate > 0
+      ? new Date(numericDate).toISOString()
+      : new Date(str(rawDate) || Date.now()).toISOString();
+    const customerName = [pack.customerFirstName, pack.customerLastName].map(str).filter(Boolean).join(" ") || null;
+    const lineTotal = Number(line.lineGrossAmount);
+    const unitPrice = line.lineUnitPrice ?? line.unitPrice ?? (Number.isFinite(lineTotal) && quantity > 0 ? lineTotal / quantity : null);
+    if (packageId && lineId && sku && quantity > 0) result.push({
+      packageId, lineId, orderNumber, sku, quantity, status, occurredAt,
+      orderDate: isoDate(pack.orderDate ?? pack.createdDate),
+      customerName,
+      cargoCompany: nonEmpty(pack.cargoProviderName),
+      trackingNumber: nonEmpty(pack.cargoTrackingNumber ?? pack.cargoSenderNumber),
+      trackingUrl: nonEmpty(pack.cargoTrackingLink),
+      barcode: nonEmpty(line.barcode),
+      productName: nonEmpty(line.productName),
+      unitPriceCents: cents(line.lineUnitPrice ?? unitPrice),
+      discountCents: cents(pack.packageTotalDiscount ?? pack.totalDiscount ?? line.lineTotalDiscount ?? (Number(line.lineSellerDiscount ?? 0) + Number(line.lineTyDiscount ?? 0))),
+      packageTotalCents: cents(pack.packageTotalPrice ?? pack.totalPrice),
+      deliveryAddress: (() => {
+        const address = asObject(pack.shipmentAddress);
+        return nonEmpty(address.fullAddress || [address.address1, address.address2, address.district, address.city, address.postalCode].map(str).filter(Boolean).join(", "));
+      })(),
+      shipmentNumber: nonEmpty(pack.shipmentNumber),
+    });
     }
   }
   return result;
 }
 
-async function fetchTrendyol(env: MarketplaceEnv): Promise<ShipmentLine[]> {
+async function fetchTrendyol(env: MarketplaceEnv, previousSync: string | null): Promise<ShipmentLine[]> {
   if (!env.TRENDYOL_SELLER_ID || (!env.TRENDYOL_TOKEN && (!env.TRENDYOL_API_KEY || !env.TRENDYOL_API_SECRET))) throw new Error("Trendyol API bilgileri yapılandırılmamış.");
-  const authorization = `Basic ${env.TRENDYOL_TOKEN || btoa(`${env.TRENDYOL_API_KEY}:${env.TRENDYOL_API_SECRET}`)}`;
+  // Trendyol token is already the Base64 Basic Auth credential. Prefer it when
+  // configured; otherwise build the credential from the API key/secret pair.
+  const credentials = env.TRENDYOL_TOKEN || btoa(`${env.TRENDYOL_API_KEY}:${env.TRENDYOL_API_SECRET}`);
+  const authorization = `Basic ${credentials}`;
   const output: ShipmentLine[] = [];
-  for (const status of ["shipped", "cancelled"] as const) {
-    for (let page = 0; page < 50; page++) {
-      const url = new URL(`https://apigw.trendyol.com/integration/order/sellers/${encodeURIComponent(env.TRENDYOL_SELLER_ID)}/v2/orders`);
-      url.searchParams.set("status", status === "shipped" ? "Shipped" : "Cancelled");
-      url.searchParams.set("page", String(page)); url.searchParams.set("size", "200");
-      url.searchParams.set("orderByField", "PackageLastModifiedDate"); url.searchParams.set("orderByDirection", "DESC");
-      const pageData = asObject(await marketplaceFetch(url.toString(), authorization, `${env.TRENDYOL_SELLER_ID} - SelfIntegration`));
-      output.push(...trendyolLines(pageData, status));
-      const totalPages = Number(pageData.totalPages ?? 1);
-      if (page + 1 >= totalPages || !Array.isArray(pageData.content) || pageData.content.length === 0) break;
+  const statuses = [
+    { api: "Awaiting", local: "new" },
+    { api: "Verified", local: "new" },
+    { api: "Created", local: "new" },
+    { api: "Picking", local: "processing" },
+    { api: "Invoiced", local: "processing" },
+    { api: "Shipped", local: "shipped" },
+    { api: "AtCollectionPoint", local: "shipped" },
+    { api: "Delivered", local: "delivered" },
+    { api: "UnDelivered", local: "shipped" },
+    { api: "Cancelled,UnSupplied", local: "cancelled" },
+  ] as const;
+  const now = Date.now();
+  const monthAgo = now - 30 * 24 * 60 * 60 * 1000;
+  const parsedPreviousSync = previousSync ? Date.parse(previousSync) : Number.NaN;
+  const rangeStart = Number.isFinite(parsedPreviousSync)
+    ? Math.max(monthAgo, parsedPreviousSync - 24 * 60 * 60 * 1000)
+    : monthAgo;
+  const ranges: Array<{ start: number; end: number }> = [];
+  const maxRangeMs = 13 * 24 * 60 * 60 * 1000;
+  for (let start = rangeStart; start < now; start += maxRangeMs) {
+    ranges.push({ start, end: Math.min(start + maxRangeMs, now) });
+  }
+  for (const { api, local } of statuses) {
+    for (const range of ranges) {
+      for (let page = 0; page < 50; page++) {
+        const url = new URL(`https://apigw.trendyol.com/integration/order/sellers/${encodeURIComponent(env.TRENDYOL_SELLER_ID)}/v2/orders`);
+        url.searchParams.set("status", api);
+        url.searchParams.set("startDate", String(range.start)); url.searchParams.set("endDate", String(range.end));
+        url.searchParams.set("page", String(page)); url.searchParams.set("size", "200");
+        url.searchParams.set("orderByField", "PackageLastModifiedDate"); url.searchParams.set("orderByDirection", "DESC");
+        const pageData = asObject(await marketplaceFetch(url.toString(), authorization, `${env.TRENDYOL_SELLER_ID} - SelfIntegration`));
+        output.push(...trendyolLines(pageData, local));
+        const totalPages = Number(pageData.totalPages ?? 1);
+        if (page + 1 >= totalPages || !Array.isArray(pageData.content) || pageData.content.length === 0) break;
+      }
     }
   }
   return output;
 }
 
-function hepsiLines(data: unknown, status: "shipped" | "cancelled"): ShipmentLine[] {
+function hepsiLines(data: unknown, status: ShipmentLine["status"]): ShipmentLine[] {
   const root = asObject(data);
   const packages = Array.isArray(root.items) ? root.items : Array.isArray(root) ? root : Array.isArray(root.data) ? root.data : [];
   const result: ShipmentLine[] = [];
@@ -90,7 +171,31 @@ function hepsiLines(data: unknown, status: "shipped" | "cancelled"): ShipmentLin
       const sku = str(line.merchantSku ?? line.MerchantSku ?? line.sku ?? line.Sku);
       const lineId = str(line.id ?? line.Id ?? line.lineItemId ?? line.LineItemId);
       const resolvedPackageId = packageId || str(line.packageNumber ?? line.PackageNumber) || orderNumber;
-      if (resolvedPackageId && lineId && sku && quantity > 0) result.push({ packageId: resolvedPackageId, lineId, orderNumber, sku, quantity, status, occurredAt: str(pack.shippedDate ?? pack.ShippedDate ?? line.cancelDate ?? line.CancelDate) || new Date().toISOString() });
+      const rawDate = status === "cancelled"
+        ? line.cancelDate ?? line.CancelDate ?? pack.cancelDate ?? pack.CancelDate
+        : status === "delivered"
+          ? pack.deliveredDate ?? pack.DeliveredDate ?? pack.deliveryDate ?? pack.DeliveryDate
+          : status === "shipped"
+            ? pack.shippedDate ?? pack.ShippedDate
+            : line.orderDate ?? line.OrderDate ?? pack.orderDate ?? pack.OrderDate;
+      const occurredAt = str(rawDate) || new Date().toISOString();
+      const linePrice = asObject(line.unitPrice ?? line.price);
+      const totalPrice = asObject(line.totalPrice);
+      if (resolvedPackageId && lineId && sku && quantity > 0) result.push({
+        packageId: resolvedPackageId, lineId, orderNumber, sku, quantity, status, occurredAt,
+        orderDate: isoDate(line.orderDate ?? line.OrderDate ?? pack.orderDate ?? pack.OrderDate),
+        customerName: nonEmpty(line.customerName ?? line.CustomerName ?? pack.customerName ?? pack.CustomerName),
+        cargoCompany: nonEmpty(pack.cargoCompany ?? pack.CargoCompany ?? pack.cargoProviderName),
+        trackingNumber: nonEmpty(pack.trackingInfoCode ?? pack.trackingNumber ?? pack.trackingCode ?? pack.barcode),
+        trackingUrl: nonEmpty(pack.trackingInfoUrl ?? pack.trackingUrl),
+        barcode: nonEmpty(line.barcode ?? line.Barcode),
+        productName: nonEmpty(line.name ?? line.productName ?? line.ProductName),
+        unitPriceCents: cents(linePrice.amount ?? line.priceAmount ?? Number(totalPrice.amount) / Math.max(1, quantity)),
+        discountCents: cents(line.discountAmount ?? line.discount ?? 0),
+        packageTotalCents: cents(pack.totalPrice ?? pack.TotalPrice ?? Number(totalPrice.amount)),
+        deliveryAddress: nonEmpty(pack.deliveryAddress ?? pack.address ?? line.deliveryAddress),
+        shipmentNumber: nonEmpty(pack.shipmentNumber ?? pack.ShipmentNumber),
+      });
     }
   }
   return result;
@@ -101,10 +206,17 @@ async function fetchHepsiburada(env: MarketplaceEnv): Promise<ShipmentLine[]> {
   const merchantId = encodeURIComponent(env.HEPSIBURADA_MERCHANT_ID);
   const authorization = `Basic ${btoa(`${env.HEPSIBURADA_USERNAME}:${env.HEPSIBURADA_PASSWORD}`)}`;
   const output: ShipmentLine[] = [];
-  for (const [path, status] of [["packages/merchantid", "shipped"], ["orders/merchantid", "cancelled"]] as const) {
+  const feeds = [
+    { path: "orders/merchantid", suffix: "", status: "new" },
+    { path: "packages/merchantid", suffix: "", status: "processing" },
+    { path: "packages/merchantid", suffix: "/shipped", status: "shipped" },
+    { path: "packages/merchantid", suffix: "/delivered", status: "delivered" },
+    { path: "packages/merchantid", suffix: "/undelivered", status: "shipped" },
+    { path: "orders/merchantid", suffix: "/cancelled", status: "cancelled" },
+  ] as const;
+  for (const { path, suffix, status } of feeds) {
     for (let offset = 0; offset < 2500; offset += 50) {
-      const suffix = status === "shipped" ? `${merchantId}/shipped` : `${merchantId}/cancelled`;
-      const url = `https://oms-external.hepsiburada.com/${path}/${suffix}?limit=50&offset=${offset}`;
+      const url = `https://oms-external.hepsiburada.com/${path}/${merchantId}${suffix}?limit=50&offset=${offset}`;
       const data = await marketplaceFetch(url, authorization, "SAMAS-ERP");
       const lines = hepsiLines(data, status);
       output.push(...lines);
@@ -116,66 +228,177 @@ async function fetchHepsiburada(env: MarketplaceEnv): Promise<ShipmentLine[]> {
   return output;
 }
 
-async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada", line: ShipmentLine, activatedAt: string) {
-  const mapping = await env.DB.prepare("SELECT product_id FROM marketplace_product_mappings WHERE marketplace = ? AND marketplace_sku = ? COLLATE NOCASE")
-    .bind(marketplace, line.sku).first<{ product_id: string }>();
-  const id = await stableId(`${marketplace}:${line.packageId}:${line.lineId}`);
+async function syncTrendyolCatalog(env: MarketplaceEnv) {
+  if (!env.TRENDYOL_SELLER_ID) throw new Error("Trendyol Seller ID eksik.");
+  const credentials = env.TRENDYOL_TOKEN || btoa(`${env.TRENDYOL_API_KEY}:${env.TRENDYOL_API_SECRET}`);
+  const authorization = `Basic ${credentials}`;
+  const contents: Record<string, unknown>[] = [];
+  for (let page = 0; page < 100; page++) {
+    const url = new URL(`https://apigw.trendyol.com/integration/product/sellers/${encodeURIComponent(env.TRENDYOL_SELLER_ID)}/products/approved`);
+    url.searchParams.set("page", String(page)); url.searchParams.set("size", "100");
+    const response = asObject(await marketplaceFetch(url.toString(), authorization, `${env.TRENDYOL_SELLER_ID} - SelfIntegration`));
+    const pageContents = Array.isArray(response.content) ? response.content.map(asObject) : [];
+    contents.push(...pageContents);
+    if (pageContents.length === 0 || page + 1 >= Number(response.totalPages ?? 1)) break;
+  }
+  if (contents.length === 0) throw new Error("Trendyol ürün kataloğu boş geldi; mevcut katalog korunuyor.");
   const now = new Date().toISOString();
-  await env.DB.prepare(`INSERT OR IGNORE INTO marketplace_shipment_lines
-    (id, marketplace, package_id, line_id, order_number, marketplace_sku, quantity, product_id, status, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`)
-    .bind(id, marketplace, line.packageId, line.lineId, line.orderNumber, line.sku, line.quantity, mapping?.product_id ?? null, now).run();
-  // Product mapping can be added after the marketplace first reports the order.
-  await env.DB.prepare("UPDATE marketplace_shipment_lines SET product_id = COALESCE(product_id, ?), updated_at = ? WHERE id = ?")
-    .bind(mapping?.product_id ?? null, now, id).run();
-  const stored = await env.DB.prepare("SELECT product_id, quantity, shipped_at, cancelled_at, stock_deducted FROM marketplace_shipment_lines WHERE id = ?")
-    .bind(id).first<{ product_id: string | null; quantity: number; shipped_at: string | null; cancelled_at: string | null; stock_deducted: number }>();
-  if (!stored) return;
-  if (line.status === "shipped") {
-    await env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'shipped', shipped_at = COALESCE(shipped_at, ?), updated_at = ? WHERE id = ? AND cancelled_at IS NULL")
-      .bind(line.occurredAt, now, id).run();
-    const shipped = await env.DB.prepare("SELECT product_id, quantity, shipped_at, stock_deducted FROM marketplace_shipment_lines WHERE id = ?")
-      .bind(id).first<{ product_id: string | null; quantity: number; shipped_at: string | null; stock_deducted: number }>();
-    if (!shipped?.product_id || shipped.stock_deducted || !shipped.shipped_at || Date.parse(shipped.shipped_at) < Date.parse(activatedAt)) return;
-    await env.DB.batch([
-      env.DB.prepare("UPDATE marketplace_shipment_lines SET stock_deducted = 1, updated_at = ? WHERE id = ? AND stock_deducted = 0 AND cancelled_at IS NULL").bind(now, id),
-      env.DB.prepare(`INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at)
-        SELECT ?, ?, 'out', ?, ?, ?, ?, ? WHERE changes() = 1`).bind(await stableId(`marketplace-shipped:${id}`), stored.product_id, stored.quantity, line.occurredAt, `${marketplace} siparişi ${line.orderNumber} kargoya teslim edildi`, now, now),
-    ]);
-  } else if (stored.shipped_at && !stored.cancelled_at && stored.stock_deducted) {
-    await env.DB.batch([
-      env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ? AND shipped_at IS NOT NULL AND cancelled_at IS NULL").bind(line.occurredAt, now, id),
-      env.DB.prepare(`INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at)
-        SELECT ?, ?, 'in', ?, ?, ?, ?, ? WHERE changes() = 1`).bind(await stableId(`marketplace-cancelled:${id}`), stored.product_id, stored.quantity, line.occurredAt, `${marketplace} iptali ${line.orderNumber} stoğa eklendi`, now, now),
-    ]);
-  } else {
-    await env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, ?), updated_at = ? WHERE id = ? AND shipped_at IS NULL")
-      .bind(line.occurredAt, now, id).run();
-    // Hepsiburada's cancellation feed is line based and does not always include the package id.
-    // Match the stable order line id to a previously shipped package before deciding whether stock must be restored.
-    const shippedRows = await env.DB.prepare(`SELECT id, product_id, quantity FROM marketplace_shipment_lines
-      WHERE marketplace = ? AND line_id = ? AND order_number = ? AND shipped_at IS NOT NULL AND cancelled_at IS NULL AND stock_deducted = 1`)
-      .bind(marketplace, line.lineId, line.orderNumber).all<{ id: string; product_id: string | null; quantity: number }>();
-    for (const shipped of shippedRows.results) {
-      if (!shipped.product_id) continue;
-      await env.DB.batch([
-        env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ? AND shipped_at IS NOT NULL AND cancelled_at IS NULL").bind(line.occurredAt, now, shipped.id),
-        env.DB.prepare(`INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at)
-          SELECT ?, ?, 'in', ?, ?, ?, ?, ? WHERE changes() = 1`).bind(await stableId(`marketplace-cancelled:${shipped.id}`), shipped.product_id, shipped.quantity, line.occurredAt, `${marketplace} iptali ${line.orderNumber} stoğa eklendi`, now, now),
-      ]);
+  const rows = contents.flatMap((content) => {
+    const contentId = str(content.contentId);
+    const variants = Array.isArray(content.variants) ? content.variants.map(asObject) : [];
+    const firstImage = Array.isArray(content.images) ? nonEmpty(asObject(content.images[0]).url) : null;
+    return variants.map((variant) => {
+      const barcode = nonEmpty(variant.barcode);
+      const sku = barcode || nonEmpty(variant.stockCode);
+      if (!sku) return null;
+      const price = asObject(variant.price);
+      const stock = asObject(variant.stock);
+      return env.DB.prepare(`INSERT INTO marketplace_catalog_products
+        (id, marketplace, content_id, product_main_id, marketplace_sku, barcode, title, image_url, is_active, is_archived, quantity, sale_price_cents, updated_at, seller_stock_code)
+        VALUES (?, 'trendyol', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(marketplace, marketplace_sku) DO UPDATE SET content_id = excluded.content_id,
+          product_main_id = excluded.product_main_id, barcode = excluded.barcode, title = excluded.title,
+          image_url = excluded.image_url, is_active = excluded.is_active, is_archived = excluded.is_archived,
+          quantity = excluded.quantity, sale_price_cents = excluded.sale_price_cents, updated_at = excluded.updated_at,
+          seller_stock_code = excluded.seller_stock_code`)
+        .bind(`${contentId}:${sku}`, contentId, str(content.productMainId), sku, barcode, str(content.title), firstImage,
+          variant.onSale ? 1 : 0, variant.archived ? 1 : 0, Number.isFinite(Number(stock.quantity)) ? Number(stock.quantity) : null,
+          cents(price.salePrice), now, nonEmpty(variant.stockCode));
+    }).filter((statement): statement is D1PreparedStatement => statement !== null);
+  });
+  for (let offset = 0; offset < rows.length; offset += 50) await env.DB.batch(rows.slice(offset, offset + 50));
+  const presentSkus = new Set(contents.flatMap((content) => (Array.isArray(content.variants) ? content.variants.map(asObject) : []).map((v) => nonEmpty(v.barcode) || nonEmpty(v.stockCode)).filter((v): v is string => Boolean(v)).map((sku) => sku.toLowerCase())));
+  const oldRows = await env.DB.prepare("SELECT marketplace_sku FROM marketplace_catalog_products WHERE marketplace = 'trendyol'").all<{ marketplace_sku: string }>();
+  const removed = oldRows.results.filter((row) => !presentSkus.has(row.marketplace_sku.toLowerCase()));
+  for (let offset = 0; offset < removed.length; offset += 50) {
+    await env.DB.batch(removed.slice(offset, offset + 50).map((row) => env.DB.prepare("DELETE FROM marketplace_catalog_products WHERE marketplace = 'trendyol' AND marketplace_sku = ?").bind(row.marketplace_sku)));
+  }
+}
+
+async function syncTrendyolReturns(env: MarketplaceEnv) {
+  if (!env.TRENDYOL_SELLER_ID) throw new Error("Trendyol Seller ID eksik.");
+  const credentials = env.TRENDYOL_TOKEN || btoa(`${env.TRENDYOL_API_KEY}:${env.TRENDYOL_API_SECRET}`);
+  const authorization = `Basic ${credentials}`;
+  const statuses = ["Created", "WaitingInAction", "WaitingFraudCheck", "Accepted", "Cancelled", "Rejected", "Unresolved", "InAnalysis"];
+  const returns = new Map<string, D1PreparedStatement>();
+  const now = new Date().toISOString();
+  for (const status of statuses) {
+    for (let page = 0; page < 50; page++) {
+      const url = new URL(`https://apigw.trendyol.com/integration/order/sellers/${encodeURIComponent(env.TRENDYOL_SELLER_ID)}/claims`);
+      url.searchParams.set("claimItemStatus", status); url.searchParams.set("size", "100"); url.searchParams.set("page", String(page));
+      const response = asObject(await marketplaceFetch(url.toString(), authorization, `${env.TRENDYOL_SELLER_ID} - SelfIntegration`));
+      const claims = Array.isArray(response.content) ? response.content.map(asObject) : [];
+      for (const claim of claims) {
+        const outerItems = Array.isArray(claim.items) ? claim.items.map(asObject) : [];
+        for (const item of outerItems) {
+          const orderLine = asObject(item.orderLine);
+          const claimItems = Array.isArray(item.claimItems) ? item.claimItems.map(asObject) : [];
+          for (const claimItem of claimItems) {
+            const claimId = str(claim.claimId ?? claim.id);
+            const claimItemId = str(claimItem.id ?? claimItem.orderLineItemId ?? orderLine.id);
+            const key = `${claimId}:${claimItemId}`;
+            const customerName = [claim.customerFirstName, claim.customerLastName].map(str).filter(Boolean).join(" ") || null;
+            const claimStatus = nonEmpty(asObject(claimItem.claimItemStatus).name) || status;
+            returns.set(key, env.DB.prepare(`INSERT INTO marketplace_returns
+              (id, marketplace, claim_id, claim_item_id, order_package_id, order_number, marketplace_sku, product_name, quantity,
+               unit_price_cents, status, order_date, claim_date, customer_name, cargo_company, tracking_number, tracking_url, updated_at)
+              VALUES (?, 'trendyol', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(marketplace, claim_id, claim_item_id) DO UPDATE SET order_package_id = excluded.order_package_id,
+                order_number = excluded.order_number, marketplace_sku = excluded.marketplace_sku, product_name = excluded.product_name,
+                quantity = excluded.quantity, unit_price_cents = excluded.unit_price_cents, status = excluded.status,
+                order_date = excluded.order_date, claim_date = excluded.claim_date, customer_name = excluded.customer_name,
+                cargo_company = excluded.cargo_company, tracking_number = excluded.tracking_number, tracking_url = excluded.tracking_url,
+                updated_at = excluded.updated_at`)
+              .bind(await stableId(`trendyol-return:${key}`), claimId, claimItemId, str(claim.orderShipmentPackageId) || null,
+                str(claim.orderNumber), nonEmpty(orderLine.merchantSku ?? orderLine.barcode), nonEmpty(orderLine.productName),
+                Math.max(1, claimItems.length), cents(orderLine.price), claimStatus, isoDate(claim.orderDate), isoDate(claim.claimDate),
+                customerName, nonEmpty(claim.cargoProviderName), nonEmpty(claim.cargoTrackingNumber), nonEmpty(claim.cargoTrackingLink), now));
+          }
+        }
+      }
+      if (claims.length === 0 || page + 1 >= Number(response.totalPages ?? 1)) break;
     }
   }
+  const statements = [...returns.values()];
+  for (let offset = 0; offset < statements.length; offset += 50) await env.DB.batch(statements.slice(offset, offset + 50));
+}
+
+async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada", line: ShipmentLine, activatedAt: string, productId: string | null) {
+  const id = await stableId(`${marketplace}:${line.packageId}:${line.lineId}`);
+  const now = new Date().toISOString();
+  const statements = [
+    env.DB.prepare(`INSERT OR IGNORE INTO marketplace_shipment_lines
+      (id, marketplace, package_id, line_id, order_number, marketplace_sku, quantity, product_id, status, updated_at,
+       order_date, customer_name, cargo_company, tracking_number, tracking_url, barcode, marketplace_product_name, unit_price_cents,
+       discount_cents, package_total_cents, delivery_address, shipment_number)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, marketplace, line.packageId, line.lineId, line.orderNumber, line.sku, line.quantity, productId, now,
+        line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl, line.barcode, line.productName, line.unitPriceCents,
+        line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber),
+    env.DB.prepare(`UPDATE marketplace_shipment_lines SET product_id = COALESCE(product_id, ?), marketplace_sku = ?, updated_at = ?,
+      order_date = COALESCE(?, order_date), customer_name = COALESCE(?, customer_name), cargo_company = COALESCE(?, cargo_company),
+      tracking_number = COALESCE(?, tracking_number), tracking_url = COALESCE(?, tracking_url), barcode = COALESCE(?, barcode),
+      marketplace_product_name = COALESCE(?, marketplace_product_name), unit_price_cents = COALESCE(?, unit_price_cents),
+      discount_cents = COALESCE(?, discount_cents), package_total_cents = COALESCE(?, package_total_cents),
+      delivery_address = COALESCE(?, delivery_address), shipment_number = COALESCE(?, shipment_number)
+      WHERE id = ?`)
+      .bind(productId, line.sku, now, line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl,
+        line.barcode, line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber, id),
+  ];
+  if (line.status === "new" || line.status === "processing") {
+    statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = ?, updated_at = ? WHERE id = ? AND shipped_at IS NULL AND cancelled_at IS NULL")
+      .bind(line.status, now, id));
+  } else if (line.status === "shipped" || line.status === "delivered") {
+    statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = ?, shipped_at = COALESCE(shipped_at, ?), updated_at = ? WHERE id = ? AND cancelled_at IS NULL")
+      .bind(line.status, line.occurredAt, now, id));
+    if (Date.parse(line.occurredAt) >= Date.parse(activatedAt)) {
+      statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET stock_deducted = 1, updated_at = ? WHERE id = ? AND product_id IS NOT NULL AND stock_deducted = 0 AND cancelled_at IS NULL")
+        .bind(now, id));
+      statements.push(env.DB.prepare(`INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at)
+        SELECT ?, product_id, 'out', quantity, COALESCE(shipped_at, ?), ?, ?, ? FROM marketplace_shipment_lines WHERE id = ? AND changes() = 1`)
+        .bind(await stableId(`marketplace-shipped:${id}`), line.occurredAt, `${marketplace} siparisi ${line.orderNumber} kargoya teslim edildi`, now, now, id));
+    }
+  } else {
+    statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, ?), updated_at = ? WHERE id = ? AND shipped_at IS NULL")
+      .bind(line.occurredAt, now, id));
+  }
+  await env.DB.batch(statements);
+  if (line.status !== "cancelled") return;
+  // Some cancellation feeds use a different package id; restore every matching shipped line once.
+  const shipped = await env.DB.prepare(`SELECT id, product_id, quantity FROM marketplace_shipment_lines
+    WHERE marketplace = ? AND line_id = ? AND order_number = ? AND shipped_at IS NOT NULL AND cancelled_at IS NULL AND stock_deducted = 1`)
+    .bind(marketplace, line.lineId, line.orderNumber).all<{ id: string; product_id: string | null; quantity: number }>();
+  const restore = [];
+  for (const item of shipped.results) {
+    if (!item.product_id) continue;
+    restore.push(
+      env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ? AND cancelled_at IS NULL")
+        .bind(line.occurredAt, now, item.id),
+      env.DB.prepare(`INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at)
+        SELECT ?, ?, 'in', ?, ?, ?, ?, ? WHERE changes() = 1`)
+        .bind(await stableId(`marketplace-cancelled:${item.id}`), item.product_id, item.quantity, line.occurredAt, `${marketplace} cancellation ${line.orderNumber}`, now, now),
+    );
+  }
+  if (restore.length) await env.DB.batch(restore);
 }
 
 async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada") {
   try {
     await env.DB.prepare("INSERT OR IGNORE INTO marketplace_sync_state (marketplace, activated_at) VALUES (?, ?)")
       .bind(marketplace, new Date().toISOString()).run();
-    const state = await env.DB.prepare("SELECT activated_at FROM marketplace_sync_state WHERE marketplace = ?")
-      .bind(marketplace).first<{ activated_at: string | null }>();
+    const state = await env.DB.prepare("SELECT activated_at, last_sync_at FROM marketplace_sync_state WHERE marketplace = ?")
+      .bind(marketplace).first<{ activated_at: string | null; last_sync_at: string | null }>();
     const activatedAt = state?.activated_at || new Date().toISOString();
-    const lines = marketplace === "trendyol" ? await fetchTrendyol(env) : await fetchHepsiburada(env);
-    for (const line of lines) await applyLine(env, marketplace, line, activatedAt);
+    const lines = marketplace === "trendyol" ? await fetchTrendyol(env, state?.last_sync_at ?? null) : await fetchHepsiburada(env);
+    const mappingRows = await env.DB.prepare(`SELECT marketplace_sku, product_id FROM marketplace_product_mappings WHERE marketplace = ?
+      UNION ALL
+      SELECT c.marketplace_sku, m.product_id FROM marketplace_catalog_products c JOIN marketplace_product_mappings m
+        ON m.marketplace = c.marketplace AND m.marketplace_sku = c.seller_stock_code COLLATE NOCASE
+      WHERE c.marketplace = ? AND c.seller_stock_code IS NOT NULL
+        AND (SELECT COUNT(*) FROM marketplace_catalog_products c2 WHERE c2.marketplace = c.marketplace AND c2.seller_stock_code = c.seller_stock_code COLLATE NOCASE) = 1`)
+      .bind(marketplace, marketplace).all<{ marketplace_sku: string; product_id: string }>();
+    const productBySku = new Map(mappingRows.results.map((row) => [row.marketplace_sku.toLowerCase(), row.product_id]));
+    for (const line of lines) await applyLine(env, marketplace, line, activatedAt, productBySku.get(line.sku.toLowerCase()) ?? null);
     await env.DB.prepare("INSERT INTO marketplace_sync_state (marketplace, last_sync_at, last_error) VALUES (?, ?, NULL) ON CONFLICT(marketplace) DO UPDATE SET last_sync_at = excluded.last_sync_at, last_error = NULL")
       .bind(marketplace, new Date().toISOString()).run();
   } catch (error) {
@@ -188,19 +411,43 @@ async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburad
 
 export async function syncMarketplaces(env: MarketplaceEnv) {
   await Promise.all([runOne(env, "trendyol"), runOne(env, "hepsiburada")]);
+  try {
+    await syncTrendyolCatalog(env);
+    await syncTrendyolReturns(env);
+  } catch (error) {
+    const message = error instanceof Error ? error.message.slice(0, 500) : "Trendyol katalog/iade senkronizasyonu başarısız.";
+    await env.DB.prepare("INSERT INTO marketplace_sync_state (marketplace, last_error) VALUES ('trendyol', ?) ON CONFLICT(marketplace) DO UPDATE SET last_error = excluded.last_error")
+      .bind(message).run();
+    console.error("Trendyol catalog/returns sync failed", message);
+  }
 }
 
-export async function getMarketplaceMappings(db: D1Database) {
-  const [mappings, products, sync] = await Promise.all([
-    db.prepare("SELECT m.id, m.marketplace, m.marketplace_sku, m.product_id, p.sku AS product_sku, p.name AS product_name, m.updated_at FROM marketplace_product_mappings m JOIN products p ON p.id = m.product_id ORDER BY m.marketplace, m.marketplace_sku").all(),
-    db.prepare("SELECT id, sku, name FROM products WHERE is_active = 1 ORDER BY name COLLATE NOCASE").all(),
+export async function getMarketplaceMappings(db: D1Database, marketplace: string) {
+  const [mappings, products, sync, catalog, catalogSummary, returns] = await Promise.all([
+    db.prepare("SELECT m.id, m.marketplace, m.marketplace_sku, m.product_id, p.sku AS product_sku, p.name AS product_name, p.image_url AS product_image_url, m.updated_at FROM marketplace_product_mappings m JOIN products p ON p.id = m.product_id WHERE m.marketplace = ? ORDER BY m.marketplace_sku").bind(marketplace).all(),
+    db.prepare("SELECT id, sku, name, image_url AS imageUrl FROM products WHERE is_active = 1 ORDER BY name COLLATE NOCASE").all(),
     db.prepare("SELECT marketplace, last_sync_at, last_error FROM marketplace_sync_state ORDER BY marketplace").all(),
+    db.prepare("SELECT c.*, m.product_id, p.sku AS product_sku, p.name AS product_name, p.image_url AS product_image_url FROM marketplace_catalog_products c LEFT JOIN marketplace_product_mappings m ON m.marketplace = c.marketplace AND m.marketplace_sku = c.marketplace_sku COLLATE NOCASE LEFT JOIN products p ON p.id = m.product_id WHERE c.marketplace = ? ORDER BY c.is_active DESC, c.title COLLATE NOCASE, c.marketplace_sku").bind(marketplace).all(),
+    db.prepare("SELECT COUNT(DISTINCT CASE WHEN is_archived = 0 THEN content_id END) AS total, COUNT(DISTINCT CASE WHEN is_active = 1 THEN content_id END) AS active FROM marketplace_catalog_products WHERE marketplace = ?").bind(marketplace).first<{ total: number; active: number }>(),
+    db.prepare("SELECT r.*, m.product_id, p.sku AS product_sku, p.name AS erp_product_name, p.image_url AS product_image_url FROM marketplace_returns r LEFT JOIN marketplace_product_mappings m ON m.marketplace = r.marketplace AND m.marketplace_sku = r.marketplace_sku COLLATE NOCASE LEFT JOIN products p ON p.id = m.product_id WHERE r.marketplace = ? ORDER BY COALESCE(r.claim_date, r.order_date) DESC LIMIT 1000").bind(marketplace).all(),
   ]);
-  const [unmatched, recent] = await Promise.all([
-    db.prepare("SELECT DISTINCT s.marketplace, s.marketplace_sku FROM marketplace_shipment_lines s LEFT JOIN marketplace_product_mappings m ON m.marketplace = s.marketplace AND m.marketplace_sku = s.marketplace_sku COLLATE NOCASE WHERE m.id IS NULL ORDER BY s.marketplace, s.marketplace_sku").all(),
-    db.prepare("SELECT s.id, s.marketplace, s.package_id, s.order_number, s.marketplace_sku, s.quantity, s.status, s.shipped_at, p.sku AS product_sku, p.name AS product_name FROM marketplace_shipment_lines s LEFT JOIN products p ON p.id = s.product_id ORDER BY s.updated_at DESC LIMIT 100").all(),
+  const [unmatched, orders] = await Promise.all([
+    db.prepare(`SELECT marketplace, marketplace_sku FROM (
+      SELECT s.marketplace, s.marketplace_sku FROM marketplace_shipment_lines s
+      LEFT JOIN marketplace_product_mappings m ON m.marketplace = s.marketplace
+        AND (m.marketplace_sku = s.marketplace_sku COLLATE NOCASE OR m.marketplace_sku = s.barcode COLLATE NOCASE)
+      WHERE m.id IS NULL AND s.marketplace = ?
+      UNION
+      SELECT c.marketplace, c.marketplace_sku FROM marketplace_catalog_products c
+      LEFT JOIN marketplace_product_mappings m ON m.marketplace = c.marketplace
+        AND (m.marketplace_sku = c.marketplace_sku COLLATE NOCASE OR
+          (m.marketplace_sku = c.seller_stock_code COLLATE NOCASE AND
+           (SELECT COUNT(*) FROM marketplace_catalog_products c2 WHERE c2.marketplace = c.marketplace AND c2.seller_stock_code = c.seller_stock_code COLLATE NOCASE) = 1))
+      WHERE m.id IS NULL AND c.is_active = 1 AND c.marketplace = ?
+    ) ORDER BY marketplace_sku`).bind(marketplace, marketplace).all(),
+    db.prepare("SELECT s.id, s.marketplace, s.package_id, s.order_number, s.marketplace_sku, s.quantity, s.status, s.shipped_at, s.cancelled_at, s.stock_deducted, s.updated_at, s.order_date, s.customer_name, s.cargo_company, s.tracking_number, s.tracking_url, s.barcode, s.marketplace_product_name, s.unit_price_cents, s.discount_cents, s.package_total_cents, s.delivery_address, s.shipment_number, p.sku AS product_sku, p.name AS product_name, p.image_url AS product_image_url FROM marketplace_shipment_lines s LEFT JOIN products p ON p.id = s.product_id WHERE s.marketplace = ? ORDER BY COALESCE(s.shipped_at, s.order_date, s.updated_at) DESC LIMIT 1000").bind(marketplace).all(),
   ]);
-  return { mappings: mappings.results, products: products.results, unmatched: unmatched.results, recent: recent.results, sync: sync.results };
+  return { marketplace, mappings: mappings.results, products: products.results, unmatched: unmatched.results, orders: orders.results, catalog: catalog.results, catalogSummary: catalogSummary ?? { total: 0, active: 0 }, returns: returns.results, sync: sync.results };
 }
 
 export async function saveMarketplaceMapping(db: D1Database, marketplace: string, marketplaceSku: string, productId: string) {
@@ -210,7 +457,25 @@ export async function saveMarketplaceMapping(db: D1Database, marketplace: string
   const result = await db.prepare(`INSERT INTO marketplace_product_mappings (id, marketplace, marketplace_sku, product_id, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(marketplace, marketplace_sku) DO UPDATE SET product_id = excluded.product_id, updated_at = excluded.updated_at`)
     .bind(id, marketplace, marketplaceSku.trim(), productId, now, now).run();
-  await db.prepare("UPDATE marketplace_shipment_lines SET product_id = ?, updated_at = ? WHERE marketplace = ? AND marketplace_sku = ? COLLATE NOCASE")
-    .bind(productId, now, marketplace, marketplaceSku.trim()).run();
+  await db.prepare("UPDATE marketplace_shipment_lines SET product_id = ?, updated_at = ? WHERE marketplace = ? AND (marketplace_sku = ? COLLATE NOCASE OR barcode = ? COLLATE NOCASE)")
+    .bind(productId, now, marketplace, marketplaceSku.trim(), marketplaceSku.trim()).run();
+  const activation = await db.prepare("SELECT activated_at FROM marketplace_sync_state WHERE marketplace = ?")
+    .bind(marketplace).first<{ activated_at: string | null }>();
+  if (activation?.activated_at) {
+    const shippedLines = await db.prepare(`SELECT id, order_number, quantity, shipped_at FROM marketplace_shipment_lines
+      WHERE marketplace = ? AND (marketplace_sku = ? COLLATE NOCASE OR barcode = ? COLLATE NOCASE) AND status IN ('shipped', 'delivered')
+        AND shipped_at >= ? AND cancelled_at IS NULL AND stock_deducted = 0`)
+      .bind(marketplace, marketplaceSku.trim(), marketplaceSku.trim(), activation.activated_at)
+      .all<{ id: string; order_number: string; quantity: number; shipped_at: string }>();
+    for (const line of shippedLines.results) {
+      await db.batch([
+        db.prepare("UPDATE marketplace_shipment_lines SET stock_deducted = 1, updated_at = ? WHERE id = ? AND stock_deducted = 0 AND cancelled_at IS NULL")
+          .bind(now, line.id),
+        db.prepare(`INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at)
+          SELECT ?, ?, 'out', ?, ?, ?, ?, ? WHERE changes() = 1`)
+          .bind(await stableId(`marketplace-shipped:${line.id}`), productId, line.quantity, line.shipped_at, `${marketplace} sipariÅŸi ${line.order_number} kargoya teslim edildi`, now, now),
+      ]);
+    }
+  }
   return result.meta.changes > 0;
 }

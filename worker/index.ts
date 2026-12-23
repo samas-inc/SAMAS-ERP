@@ -233,7 +233,11 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
   }
 
   if (url.pathname === "/api/marketplace-mappings" && method === "GET") {
-    return json(await getMarketplaceMappings(env.DB), 200, origin);
+    const marketplace = url.searchParams.get("marketplace");
+    if (marketplace !== "trendyol" && marketplace !== "hepsiburada") {
+      return json({ error: "Geçerli bir pazaryeri seçin." }, 400, origin);
+    }
+    return json(await getMarketplaceMappings(env.DB, marketplace), 200, origin);
   }
 
   if (url.pathname === "/api/marketplace-mappings" && method === "POST") {
