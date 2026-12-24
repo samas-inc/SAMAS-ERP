@@ -1,6 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { handleLoonaRequest } from "./loona";
-import { getMarketplaceMappings, saveMarketplaceMapping, syncMarketplaces } from "./marketplaces";
+import { getMarketplaceMappings, ingestTrendyolWebhook, saveMarketplaceMapping, syncMarketplaces } from "./marketplaces";
 
 interface Env {
   DB: D1Database;
@@ -10,6 +10,8 @@ interface Env {
   TRENDYOL_API_KEY?: string;
   TRENDYOL_API_SECRET?: string;
   TRENDYOL_TOKEN?: string;
+  TRENDYOL_WEBHOOK_API_KEY?: string;
+  TRENDYOL_WEBHOOK_ID?: string;
   HEPSIBURADA_MERCHANT_ID?: string;
   HEPSIBURADA_USERNAME?: string;
   HEPSIBURADA_PASSWORD?: string;
@@ -258,7 +260,7 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
   }
 
   if (url.pathname === "/api/marketplaces/sync" && method === "POST") {
-    context?.waitUntil(syncMarketplaces(env));
+    context?.waitUntil(syncMarketplaces(env, true));
     return json({ started: true }, 202, origin);
   }
 
@@ -406,6 +408,19 @@ const worker = {
             }
           : {},
       });
+    }
+
+    if (pathname === "/api/hooks/marketplace-orders" && request.method === "POST") {
+      const webhookKey = env.TRENDYOL_WEBHOOK_API_KEY;
+      if (!webhookKey) return json({ error: "Trendyol webhook anahtarı yapılandırılmamış." }, 503);
+      if (request.headers.get("x-api-key") !== webhookKey) return json({ error: "Webhook doğrulanamadı." }, 401);
+      try {
+        const result = await ingestTrendyolWebhook(env, await request.json());
+        return json({ accepted: true, ...result });
+      } catch (error) {
+        console.error("Trendyol order webhook failed", error);
+        return json({ error: "Webhook siparişi işlenemedi." }, 500);
+      }
     }
 
     let session: SessionClaims | null = null;

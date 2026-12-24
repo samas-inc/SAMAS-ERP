@@ -6,6 +6,8 @@ export interface MarketplaceEnv {
   TRENDYOL_API_KEY?: string;
   TRENDYOL_API_SECRET?: string;
   TRENDYOL_TOKEN?: string;
+  TRENDYOL_WEBHOOK_API_KEY?: string;
+  TRENDYOL_WEBHOOK_ID?: string;
   HEPSIBURADA_MERCHANT_ID?: string;
   HEPSIBURADA_USERNAME?: string;
   HEPSIBURADA_PASSWORD?: string;
@@ -260,7 +262,17 @@ async function syncTrendyolCatalog(env: MarketplaceEnv) {
           product_main_id = excluded.product_main_id, barcode = excluded.barcode, title = excluded.title,
           image_url = excluded.image_url, is_active = excluded.is_active, is_archived = excluded.is_archived,
           quantity = excluded.quantity, sale_price_cents = excluded.sale_price_cents, updated_at = excluded.updated_at,
-          seller_stock_code = excluded.seller_stock_code`)
+          seller_stock_code = excluded.seller_stock_code
+        WHERE marketplace_catalog_products.content_id IS NOT excluded.content_id
+          OR marketplace_catalog_products.product_main_id IS NOT excluded.product_main_id
+          OR marketplace_catalog_products.barcode IS NOT excluded.barcode
+          OR marketplace_catalog_products.title IS NOT excluded.title
+          OR marketplace_catalog_products.image_url IS NOT excluded.image_url
+          OR marketplace_catalog_products.is_active IS NOT excluded.is_active
+          OR marketplace_catalog_products.is_archived IS NOT excluded.is_archived
+          OR marketplace_catalog_products.quantity IS NOT excluded.quantity
+          OR marketplace_catalog_products.sale_price_cents IS NOT excluded.sale_price_cents
+          OR marketplace_catalog_products.seller_stock_code IS NOT excluded.seller_stock_code`)
         .bind(`${contentId}:${sku}`, contentId, str(content.productMainId), sku, barcode, str(content.title), firstImage,
           variant.onSale ? 1 : 0, variant.archived ? 1 : 0, Number.isFinite(Number(stock.quantity)) ? Number(stock.quantity) : null,
           cents(price.salePrice), now, nonEmpty(variant.stockCode));
@@ -308,7 +320,20 @@ async function syncTrendyolReturns(env: MarketplaceEnv) {
                 quantity = excluded.quantity, unit_price_cents = excluded.unit_price_cents, status = excluded.status,
                 order_date = excluded.order_date, claim_date = excluded.claim_date, customer_name = excluded.customer_name,
                 cargo_company = excluded.cargo_company, tracking_number = excluded.tracking_number, tracking_url = excluded.tracking_url,
-                updated_at = excluded.updated_at`)
+                updated_at = excluded.updated_at
+              WHERE marketplace_returns.order_package_id IS NOT excluded.order_package_id
+                OR marketplace_returns.order_number IS NOT excluded.order_number
+                OR marketplace_returns.marketplace_sku IS NOT excluded.marketplace_sku
+                OR marketplace_returns.product_name IS NOT excluded.product_name
+                OR marketplace_returns.quantity IS NOT excluded.quantity
+                OR marketplace_returns.unit_price_cents IS NOT excluded.unit_price_cents
+                OR marketplace_returns.status IS NOT excluded.status
+                OR marketplace_returns.order_date IS NOT excluded.order_date
+                OR marketplace_returns.claim_date IS NOT excluded.claim_date
+                OR marketplace_returns.customer_name IS NOT excluded.customer_name
+                OR marketplace_returns.cargo_company IS NOT excluded.cargo_company
+                OR marketplace_returns.tracking_number IS NOT excluded.tracking_number
+                OR marketplace_returns.tracking_url IS NOT excluded.tracking_url`)
               .bind(await stableId(`trendyol-return:${key}`), claimId, claimItemId, str(claim.orderShipmentPackageId) || null,
                 str(claim.orderNumber), nonEmpty(orderLine.merchantSku ?? orderLine.barcode), nonEmpty(orderLine.productName),
                 Math.max(1, claimItems.length), cents(orderLine.price), claimStatus, isoDate(claim.orderDate), isoDate(claim.claimDate),
@@ -341,16 +366,31 @@ async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsibu
       marketplace_product_name = COALESCE(?, marketplace_product_name), unit_price_cents = COALESCE(?, unit_price_cents),
       discount_cents = COALESCE(?, discount_cents), package_total_cents = COALESCE(?, package_total_cents),
       delivery_address = COALESCE(?, delivery_address), shipment_number = COALESCE(?, shipment_number)
-      WHERE id = ?`)
+      WHERE id = ? AND (marketplace_sku != ? COLLATE NOCASE
+        OR (product_id IS NULL AND ? IS NOT NULL)
+        OR (order_date IS NULL AND ? IS NOT NULL)
+        OR (customer_name IS NULL AND ? IS NOT NULL)
+        OR (cargo_company IS NULL AND ? IS NOT NULL)
+        OR (tracking_number IS NULL AND ? IS NOT NULL)
+        OR (tracking_url IS NULL AND ? IS NOT NULL)
+        OR (barcode IS NULL AND ? IS NOT NULL)
+        OR (marketplace_product_name IS NULL AND ? IS NOT NULL)
+        OR (unit_price_cents IS NULL AND ? IS NOT NULL)
+        OR (discount_cents IS NULL AND ? IS NOT NULL)
+        OR (package_total_cents IS NULL AND ? IS NOT NULL)
+        OR (delivery_address IS NULL AND ? IS NOT NULL)
+        OR (shipment_number IS NULL AND ? IS NOT NULL))`)
       .bind(productId, line.sku, now, line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl,
-        line.barcode, line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber, id),
+        line.barcode, line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber,
+        id, line.sku, productId, line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl, line.barcode,
+        line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber),
   ];
   if (line.status === "new" || line.status === "processing") {
-    statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = ?, updated_at = ? WHERE id = ? AND shipped_at IS NULL AND cancelled_at IS NULL")
-      .bind(line.status, now, id));
+    statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = ?, updated_at = ? WHERE id = ? AND shipped_at IS NULL AND cancelled_at IS NULL AND status IS NOT ?")
+      .bind(line.status, now, id, line.status));
   } else if (line.status === "shipped" || line.status === "delivered") {
-    statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = ?, shipped_at = COALESCE(shipped_at, ?), updated_at = ? WHERE id = ? AND cancelled_at IS NULL")
-      .bind(line.status, line.occurredAt, now, id));
+    statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = ?, shipped_at = COALESCE(shipped_at, ?), updated_at = ? WHERE id = ? AND cancelled_at IS NULL AND (status IS NOT ? OR shipped_at IS NULL)")
+      .bind(line.status, line.occurredAt, now, id, line.status));
     if (Date.parse(line.occurredAt) >= Date.parse(activatedAt)) {
       statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET stock_deducted = 1, updated_at = ? WHERE id = ? AND product_id IS NOT NULL AND stock_deducted = 0 AND cancelled_at IS NULL")
         .bind(now, id));
@@ -359,7 +399,7 @@ async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsibu
         .bind(await stableId(`marketplace-shipped:${id}`), line.occurredAt, `${marketplace} siparisi ${line.orderNumber} kargoya teslim edildi`, now, now, id));
     }
   } else {
-    statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, ?), updated_at = ? WHERE id = ? AND shipped_at IS NULL")
+    statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, ?), updated_at = ? WHERE id = ? AND shipped_at IS NULL AND (status != 'cancelled' OR cancelled_at IS NULL)")
       .bind(line.occurredAt, now, id));
   }
   await env.DB.batch(statements);
@@ -380,6 +420,45 @@ async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsibu
     );
   }
   if (restore.length) await env.DB.batch(restore);
+}
+
+function trendyolWebhookStatus(value: unknown): ShipmentLine["status"] | null {
+  const status = str(value).replace(/[_\s-]/g, "").toLowerCase();
+  if (["created", "verified", "awaiting"].includes(status)) return "new";
+  if (["picking", "invoiced", "unpacked"].includes(status)) return "processing";
+  if (["shipped", "atcollectionpoint", "undelivered"].includes(status)) return "shipped";
+  if (status === "delivered") return "delivered";
+  if (["cancelled", "unsupplied"].includes(status)) return "cancelled";
+  return null;
+}
+
+export async function ingestTrendyolWebhook(env: MarketplaceEnv, payload: unknown) {
+  const root = asObject(payload);
+  const packages = Array.isArray(root.content) ? root.content : Array.isArray(payload) ? payload : [];
+  if (packages.length === 0) throw new Error("Webhook içinde sipariş paketi bulunamadı.");
+  const mappingRows = await env.DB.prepare(`SELECT marketplace_sku, product_id FROM marketplace_product_mappings WHERE marketplace = 'trendyol'
+    UNION ALL
+    SELECT c.marketplace_sku, m.product_id FROM marketplace_catalog_products c JOIN marketplace_product_mappings m
+      ON m.marketplace = c.marketplace AND m.marketplace_sku = c.seller_stock_code COLLATE NOCASE
+    WHERE c.marketplace = 'trendyol' AND c.seller_stock_code IS NOT NULL
+      AND (SELECT COUNT(*) FROM marketplace_catalog_products c2 WHERE c2.marketplace = c.marketplace AND c2.seller_stock_code = c.seller_stock_code COLLATE NOCASE) = 1`)
+    .all<{ marketplace_sku: string; product_id: string }>();
+  const productBySku = new Map(mappingRows.results.map((row) => [row.marketplace_sku.toLowerCase(), row.product_id]));
+  const state = await env.DB.prepare("SELECT activated_at FROM marketplace_sync_state WHERE marketplace = 'trendyol'")
+    .first<{ activated_at: string | null }>();
+  const activatedAt = state?.activated_at || new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  let processed = 0;
+  for (const item of packages) {
+    const pack = asObject(item);
+    const status = trendyolWebhookStatus(pack.shipmentPackageStatus ?? pack.status);
+    if (!status) continue;
+    const lines = trendyolLines({ content: [pack] }, status);
+    for (const line of lines) {
+      await applyLine(env, "trendyol", line, activatedAt, productBySku.get(line.sku.toLowerCase()) ?? null);
+      processed++;
+    }
+  }
+  return { received: packages.length, processed };
 }
 
 async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada") {
@@ -403,23 +482,54 @@ async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburad
       .bind(marketplace, new Date().toISOString()).run();
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : "Bilinmeyen senkronizasyon hatası";
-    await env.DB.prepare("INSERT INTO marketplace_sync_state (marketplace, last_error) VALUES (?, ?) ON CONFLICT(marketplace) DO UPDATE SET last_error = excluded.last_error")
+    await env.DB.prepare("INSERT INTO marketplace_sync_state (marketplace, last_error) VALUES (?, ?) ON CONFLICT(marketplace) DO UPDATE SET last_error = excluded.last_error WHERE marketplace_sync_state.last_error IS NOT excluded.last_error")
       .bind(marketplace, message).run();
     console.error(`${marketplace} inventory sync failed`, message);
   }
 }
 
-export async function syncMarketplaces(env: MarketplaceEnv) {
-  await Promise.all([runOne(env, "trendyol"), runOne(env, "hepsiburada")]);
+export async function syncMarketplaces(env: MarketplaceEnv, forceTrendyol = false) {
+  await runOne(env, "hepsiburada");
+  const lastTrendyolSync = await env.DB.prepare("SELECT last_sync_at FROM marketplace_sync_state WHERE marketplace = 'trendyol'")
+    .first<{ last_sync_at: string | null }>();
+  const elapsed = lastTrendyolSync?.last_sync_at ? Date.now() - Date.parse(lastTrendyolSync.last_sync_at) : Number.POSITIVE_INFINITY;
+  if (!forceTrendyol && elapsed < 6 * 60 * 60 * 1000) return;
+  await runOne(env, "trendyol");
+  const afterTrendyolSync = await env.DB.prepare("SELECT last_sync_at, last_error FROM marketplace_sync_state WHERE marketplace = 'trendyol'")
+    .first<{ last_sync_at: string | null; last_error: string | null }>();
+  if (env.TRENDYOL_WEBHOOK_ID && afterTrendyolSync?.last_sync_at && afterTrendyolSync.last_sync_at !== lastTrendyolSync?.last_sync_at && !afterTrendyolSync.last_error) {
+    try {
+      await ensureTrendyolWebhookActive(env);
+    } catch (error) {
+      console.error("Could not activate Trendyol order webhook", error instanceof Error ? error.message : "unknown error");
+    }
+  }
   try {
     await syncTrendyolCatalog(env);
     await syncTrendyolReturns(env);
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : "Trendyol katalog/iade senkronizasyonu başarısız.";
-    await env.DB.prepare("INSERT INTO marketplace_sync_state (marketplace, last_error) VALUES ('trendyol', ?) ON CONFLICT(marketplace) DO UPDATE SET last_error = excluded.last_error")
+    await env.DB.prepare("INSERT INTO marketplace_sync_state (marketplace, last_error) VALUES ('trendyol', ?) ON CONFLICT(marketplace) DO UPDATE SET last_error = excluded.last_error WHERE marketplace_sync_state.last_error IS NOT excluded.last_error")
       .bind(message).run();
     console.error("Trendyol catalog/returns sync failed", message);
   }
+}
+
+async function ensureTrendyolWebhookActive(env: MarketplaceEnv) {
+  if (!env.TRENDYOL_WEBHOOK_ID || !env.TRENDYOL_SELLER_ID) return;
+  const credentials = env.TRENDYOL_TOKEN || btoa(`${env.TRENDYOL_API_KEY}:${env.TRENDYOL_API_SECRET}`);
+  const authorization = `Basic ${credentials}`;
+  const base = `https://apigw.trendyol.com/integration/webhook/sellers/${encodeURIComponent(env.TRENDYOL_SELLER_ID)}/webhooks`;
+  const headers = { Authorization: authorization, "User-Agent": `${env.TRENDYOL_SELLER_ID} - SelfIntegration`, Accept: "application/json" };
+  const listResponse = await fetch(base, { headers });
+  if (!listResponse.ok) throw new Error(`Webhook list returned ${listResponse.status}`);
+  const response = asObject(await listResponse.json());
+  const webhooks = Array.isArray(response.content) ? response.content.map(asObject) : Array.isArray(response) ? response.map(asObject) : [];
+  const current = webhooks.find((webhook) => str(webhook.id) === env.TRENDYOL_WEBHOOK_ID);
+  if (!current) throw new Error("Configured Trendyol webhook was not found.");
+  if (str(current.status).toUpperCase() === "ACTIVE") return;
+  const activated = await fetch(`${base}/${encodeURIComponent(env.TRENDYOL_WEBHOOK_ID)}/activate`, { method: "PUT", headers });
+  if (!activated.ok) throw new Error(`Webhook activation returned ${activated.status}`);
 }
 
 export async function getMarketplaceMappings(db: D1Database, marketplace: string) {
