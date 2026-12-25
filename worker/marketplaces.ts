@@ -208,7 +208,7 @@ export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: str
   const created = await fetch(url, {
     method: "POST",
     headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json", "Content-Type": "application/json" },
-    body: JSON.stringify({ format: "ZPL" }),
+    body: JSON.stringify({ format: "ZPL", boxQuantity: 1 }),
   });
   if (!created.ok) {
     const detail = (await created.text()).slice(0, 500);
