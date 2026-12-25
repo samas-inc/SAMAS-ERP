@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, Eye, Package, Printer, RefreshCw, Trash2, Unplug, X } from "lucide-react";
 import JsBarcode from "jsbarcode";
+import { init as initZplRenderer, zplToBase64MultipleAsync } from "zpl-renderer-js/external";
 import { formatCurrency, Product } from "@/lib/products";
 import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
 
@@ -53,6 +54,7 @@ type Snapshot = {
 };
 
 const empty: Snapshot = { marketplace: "trendyol", mappings: [], products: [], unmatched: [], orders: [], catalog: [], catalogSummary: { total: 0, active: 0 }, returns: [], sync: [] };
+let zplRendererReady: ReturnType<typeof initZplRenderer> | null = null;
 const marketplaces: Marketplace[] = ["trendyol", "hepsiburada"];
 const statusTabs: { id: OrderStatus; label: string }[] = [
   { id: "new", label: "Yeni" },
@@ -105,6 +107,13 @@ export function MarketplaceMappingPage() {
   const downloadTrendyolLabels = useCallback(async (orders: OrderLine[]) => {
     const eligibleOrders = orders.filter((order) => order.tracking_number);
     if (!eligibleOrders.length) return;
+    const printWindow = window.open("", "_blank", "popup,width=800,height=900");
+    if (!printWindow) {
+      setError("Etiket yazdırma penceresi açılamadı. Tarayıcıda açılır pencerelere izin verip tekrar deneyin.");
+      return;
+    }
+    printWindow.document.title = "Trendyol etiketleri hazırlanıyor";
+    printWindow.document.body.textContent = "Trendyol etiketleri hazırlanıyor…";
     setBusy(true);
     setError("");
     setNotice("");
@@ -117,17 +126,40 @@ export function MarketplaceMappingPage() {
         zplLabels.push(...(result.labels || []));
       }
       if (!zplLabels.length) throw new Error("Trendyol etiket döndürmedi.");
-      const blob = new Blob([zplLabels.join("\n")], { type: "application/octet-stream" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = eligibleOrders.length === 1 ? `trendyol-etiket-${eligibleOrders[0].order_number || eligibleOrders[0].package_id}.zpl` : `trendyol-etiketler-${new Date().toISOString().slice(0, 10)}.zpl`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setNotice(`${zplLabels.length} Trendyol orijinal ZPL etiketi indirildi. ZPL uyumlu termal yazıcıya gönderin.`);
+      zplRendererReady ??= initZplRenderer({ wasmUrl: "/zebrash.wasm" });
+      await zplRendererReady;
+      const renderedLabels = await zplToBase64MultipleAsync(zplLabels.join("\n"), 100, 150, 8, { grayscaleOutput: true });
+      if (!renderedLabels.length) throw new Error("Trendyol etiketleri görüntüye çevrilemedi.");
+
+      const doc = printWindow.document;
+      doc.open();
+      doc.write("<!doctype html><html><head><meta charset=\"utf-8\"><title>Trendyol etiketleri</title></head><body></body></html>");
+      doc.close();
+      const style = doc.createElement("style");
+      style.textContent = "@page{size:100mm 150mm;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0}.label-page{width:100mm;height:150mm;display:flex;align-items:center;justify-content:center;overflow:hidden;page-break-after:always;break-after:page}.label-page:last-child{page-break-after:auto;break-after:auto}.label-page img{display:block;width:100mm;height:150mm;object-fit:contain}@media screen{body{background:#e6e8ed;padding:16px}.label-page{margin:0 auto 16px;background:white;box-shadow:0 2px 12px #0003}}";
+      doc.head.append(style);
+      const images = renderedLabels.map((encoded) => {
+        const page = doc.createElement("section");
+        page.className = "label-page";
+        const image = doc.createElement("img");
+        image.alt = "Trendyol kargo etiketi";
+        image.src = `data:image/png;base64,${encoded}`;
+        page.append(image);
+        doc.body.append(page);
+        return image;
+      });
+      await Promise.all(images.map((image) => image.decode()));
+      printWindow.document.title = `${renderedLabels.length} Trendyol etiketi`;
+      printWindow.onafterprint = () => {
+        const keys = eligibleOrders.map((order) => `${order.marketplace}:${order.package_id || order.id}`);
+        setPrintedStickerPackages((current) => [...new Set([...current, ...keys])]);
+        printWindow.close();
+      };
+      printWindow.focus();
+      printWindow.print();
+      setNotice(`${renderedLabels.length} Trendyol etiketi tek yazdırma penceresinde hazırlandı.`);
     } catch (downloadError) {
+      printWindow.close();
       setError(downloadError instanceof Error ? downloadError.message : "Trendyol etiketi alınamadı.");
     } finally {
       setBusy(false);
@@ -383,7 +415,7 @@ export function MarketplaceMappingPage() {
               </section>
               <section className="marketplace-order-card-section marketplace-order-card-summary"><h3>Sipariş özeti</h3><div><span>Kargo firması</span><strong>{order.cargo_company || "—"}</strong></div><div><span>Kargolama tarihi</span><strong>{order.shipped_at ? new Date(order.shipped_at).toLocaleString("tr-TR") : "—"}</strong></div><div><span>İndirim</span><strong>{formatCurrency(order.discount_cents)}</strong></div><div className="marketplace-order-total"><span>Sipariş tutarı</span><strong>{formatCurrency(packageTotal)}</strong></div>{order.tracking_number && <div><span>Kargo takip no</span><strong>{order.tracking_number}</strong></div>}</section>
             </div>
-              <footer className="marketplace-order-card-actions">{order.tracking_number && <label className="marketplace-sticker-select"><input type="checkbox" checked={selectedStickerPackages.includes(key)} onChange={(event) => setSelectedStickerPackages((current) => event.target.checked ? [...new Set([...current, key])] : current.filter((item) => item !== key))} /> Etikete ekle</label>}<button className="secondary-button" onClick={() => setActiveOrder(order)}><Eye size={14} /> Detayları aç</button>{order.tracking_number && <button className="secondary-button" onClick={() => marketplace === "trendyol" ? void downloadTrendyolLabels([order]) : setStickerOrder(order)}><Printer size={14} /> {marketplace === "trendyol" ? "Orijinal etiketi indir" : stickerWasPrinted ? "Yeniden yazdır" : "Sticker barkod yazdır"}</button>}</footer>
+              <footer className="marketplace-order-card-actions">{order.tracking_number && <label className="marketplace-sticker-select"><input type="checkbox" checked={selectedStickerPackages.includes(key)} onChange={(event) => setSelectedStickerPackages((current) => event.target.checked ? [...new Set([...current, key])] : current.filter((item) => item !== key))} /> Etikete ekle</label>}<button className="secondary-button" onClick={() => setActiveOrder(order)}><Eye size={14} /> Detayları aç</button>{order.tracking_number && <button className="secondary-button" disabled={busy} onClick={() => marketplace === "trendyol" ? void downloadTrendyolLabels([order]) : setStickerOrder(order)}><Printer size={14} /> {marketplace === "trendyol" ? (busy ? "Etiket hazırlanıyor…" : stickerWasPrinted ? "Yeniden yazdır" : "Orijinal etiketi yazdır") : stickerWasPrinted ? "Yeniden yazdır" : "Sticker barkod yazdır"}</button>}</footer>
           </article>;
         })}</div></> : <div className="marketplace-empty">Bu durumda sipariş yok.</div>}
 

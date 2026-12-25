@@ -515,7 +515,21 @@ function trendyolWebhookStatus(value: unknown): ShipmentLine["status"] | null {
 
 export async function ingestTrendyolWebhook(env: MarketplaceEnv, payload: unknown) {
   const root = asObject(payload);
-  const packages = Array.isArray(root.content) ? root.content : Array.isArray(payload) ? payload : [];
+  const findPackages = (value: unknown, depth = 0): unknown[] => {
+    if (Array.isArray(value)) return value;
+    if (!value || typeof value !== "object" || depth > 2) return [];
+    const object = asObject(value);
+    for (const key of ["content", "packages", "shipmentPackages", "orders"]) {
+      if (Array.isArray(object[key])) return object[key] as unknown[];
+    }
+    if (Array.isArray(object.lines) && (object.shipmentPackageId != null || object.id != null || object.packageId != null)) return [object];
+    for (const key of ["data", "payload", "body", "shipmentPackage", "order"]) {
+      const nested = findPackages(object[key], depth + 1);
+      if (nested.length) return nested;
+    }
+    return [];
+  };
+  const packages = findPackages(payload);
   if (packages.length === 0) throw new Error("Webhook içinde sipariş paketi bulunamadı.");
   const mappingRows = await env.DB.prepare(`SELECT marketplace_sku, product_id FROM marketplace_product_mappings WHERE marketplace = 'trendyol'
     UNION ALL

@@ -23,7 +23,8 @@
     "nodemailer": "^10.6.7",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "sanitize-html": "^2.18.2"
+    "sanitize-html": "^2.18.2",
+    "zpl-renderer-js": "^5.0.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",
