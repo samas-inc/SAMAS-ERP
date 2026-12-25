@@ -1,0 +1,2 @@
+ALTER TABLE marketplace_shipment_lines ADD COLUMN trendyol_cargo_tracking_number TEXT;
+ALTER TABLE marketplace_shipment_lines ADD COLUMN trendyol_cargo_payer TEXT;

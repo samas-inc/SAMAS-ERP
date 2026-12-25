@@ -33,6 +33,8 @@ type ShipmentLine = {
   packageTotalCents: number | null;
   deliveryAddress: string | null;
   shipmentNumber: string | null;
+  trendyolCargoTrackingNumber: string | null;
+  trendyolCargoPayer: "seller" | "trendyol" | null;
 };
 
 const asObject = (v: unknown): Record<string, unknown> => v && typeof v === "object" ? v as Record<string, unknown> : {};
@@ -93,6 +95,8 @@ function trendyolLines(data: unknown, status: ShipmentLine["status"]): ShipmentL
       customerName,
       cargoCompany: nonEmpty(pack.cargoProviderName),
       trackingNumber: nonEmpty(pack.cargoTrackingNumber ?? pack.cargoSenderNumber),
+      trendyolCargoTrackingNumber: nonEmpty(pack.cargoTrackingNumber),
+      trendyolCargoPayer: pack.whoPays === 1 || pack.whoPays === "1" ? "seller" : "trendyol",
       trackingUrl: nonEmpty(pack.cargoTrackingLink),
       barcode: nonEmpty(line.barcode),
       productName: nonEmpty(line.productName),
@@ -158,6 +162,66 @@ async function fetchTrendyol(env: MarketplaceEnv, previousSync: string | null): 
   return output;
 }
 
+export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: string) {
+  if (!env.TRENDYOL_SELLER_ID || (!env.TRENDYOL_TOKEN && (!env.TRENDYOL_API_KEY || !env.TRENDYOL_API_SECRET))) {
+    throw new Error("Trendyol API bilgileri yapılandırılmamış.");
+  }
+  const credentials = env.TRENDYOL_TOKEN || btoa(`${env.TRENDYOL_API_KEY}:${env.TRENDYOL_API_SECRET}`);
+  const authorization = `Basic ${credentials}`;
+  const userAgent = `${env.TRENDYOL_SELLER_ID} - SelfIntegration`;
+  const orderLines = await env.DB.prepare(`SELECT line_id, quantity, status, trendyol_cargo_tracking_number, trendyol_cargo_payer
+    FROM marketplace_shipment_lines WHERE marketplace = 'trendyol' AND package_id = ?`).bind(packageId)
+    .all<{ line_id: string; quantity: number; status: string; trendyol_cargo_tracking_number: string | null; trendyol_cargo_payer: string | null }>();
+  if (!orderLines.results.length) throw new Error("Bu paket eşitlenmiş Trendyol siparişlerinde bulunamadı.");
+  if (orderLines.results.some((line) => line.trendyol_cargo_payer === "seller")) {
+    throw new Error("Bu sipariş satıcı öder kargo modelinde. Trendyol’un ortak etiket API’si bu siparişe etiket üretmiyor; etiketi kargo firmasından alın.");
+  }
+  const trackingNumber = orderLines.results.find((line) => line.trendyol_cargo_tracking_number)?.trendyol_cargo_tracking_number;
+  if (!trackingNumber) throw new Error("Webhook paketinde cargoTrackingNumber yok. Siparişleri eşitleyin; cargoSenderNumber bu etiket servisinde kullanılamaz.");
+  if (orderLines.results.some((line) => line.status === "cancelled")) throw new Error("İptal edilmiş sipariş için Trendyol etiketi alınamaz.");
+
+  if (orderLines.results.some((line) => line.status === "new" || line.status === "open")) {
+    const lines = orderLines.results.map((line) => ({ lineId: Number(line.line_id), quantity: line.quantity }));
+    if (lines.some((line) => !Number.isSafeInteger(line.lineId) || line.lineId <= 0 || !Number.isSafeInteger(line.quantity) || line.quantity <= 0)) {
+      throw new Error("Paketin ürün satır bilgileri Picking durumuna geçirilemedi.");
+    }
+    const pickingUrl = `https://apigw.trendyol.com/integration/order/sellers/${encodeURIComponent(env.TRENDYOL_SELLER_ID)}/shipment-packages/${encodeURIComponent(packageId)}`;
+    const pickingResponse = await fetch(pickingUrl, {
+      method: "PUT",
+      headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ lines, params: {}, status: "Picking" }),
+    });
+    if (!pickingResponse.ok) {
+      const detail = (await pickingResponse.text()).slice(0, 300);
+      throw new Error(`Trendyol siparişi Picking durumuna alınamadı (${pickingResponse.status}). ${detail}`);
+    }
+    const updatedAt = new Date().toISOString();
+    await env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'processing', updated_at = ? WHERE marketplace = 'trendyol' AND package_id = ? AND status IN ('new', 'open')")
+      .bind(updatedAt, packageId).run();
+  }
+
+  const url = `https://apigw.trendyol.com/integration/sellers/${encodeURIComponent(env.TRENDYOL_SELLER_ID)}/common-label/${encodeURIComponent(trackingNumber)}`;
+  const created = await fetch(url, {
+    method: "POST",
+    headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ format: "ZPL" }),
+  });
+  if (!created.ok) throw new Error(`Trendyol etiket isteği ${created.status}: ${created.statusText}`);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await fetch(url, { headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json" } });
+    if (!response.ok && response.status !== 404) throw new Error(`Trendyol etiketi alınamadı (${response.status}). Bu gönderi ortak etiket kapsamı dışında olabilir.`);
+    if (response.ok) {
+      const result = await response.json() as { data?: Array<{ label?: unknown; format?: unknown }> };
+      const labels = Array.isArray(result.data)
+        ? result.data.map((item) => item?.label).filter((label): label is string => typeof label === "string" && label.trim().length > 0)
+        : [];
+      if (labels.length) return { labels, format: "ZPL" as const };
+    }
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("Trendyol bu gönderi için henüz etiket döndürmedi. Kargo firması ve sipariş durumunu kontrol edin.");
+}
+
 function hepsiLines(data: unknown, status: ShipmentLine["status"]): ShipmentLine[] {
   const root = asObject(data);
   const packages = Array.isArray(root.items) ? root.items : Array.isArray(root) ? root : Array.isArray(root.data) ? root.data : [];
@@ -197,6 +261,8 @@ function hepsiLines(data: unknown, status: ShipmentLine["status"]): ShipmentLine
         packageTotalCents: cents(pack.totalPrice ?? pack.TotalPrice ?? Number(totalPrice.amount)),
         deliveryAddress: nonEmpty(pack.deliveryAddress ?? pack.address ?? line.deliveryAddress),
         shipmentNumber: nonEmpty(pack.shipmentNumber ?? pack.ShipmentNumber),
+        trendyolCargoTrackingNumber: null,
+        trendyolCargoPayer: null,
       });
     }
   }
@@ -355,17 +421,18 @@ async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsibu
     env.DB.prepare(`INSERT OR IGNORE INTO marketplace_shipment_lines
       (id, marketplace, package_id, line_id, order_number, marketplace_sku, quantity, product_id, status, updated_at,
        order_date, customer_name, cargo_company, tracking_number, tracking_url, barcode, marketplace_product_name, unit_price_cents,
-       discount_cents, package_total_cents, delivery_address, shipment_number)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+       discount_cents, package_total_cents, delivery_address, shipment_number, trendyol_cargo_tracking_number, trendyol_cargo_payer)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(id, marketplace, line.packageId, line.lineId, line.orderNumber, line.sku, line.quantity, productId, now,
         line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl, line.barcode, line.productName, line.unitPriceCents,
-        line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber),
+        line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber, line.trendyolCargoTrackingNumber, line.trendyolCargoPayer),
     env.DB.prepare(`UPDATE marketplace_shipment_lines SET product_id = COALESCE(product_id, ?), marketplace_sku = ?, updated_at = ?,
       order_date = COALESCE(?, order_date), customer_name = COALESCE(?, customer_name), cargo_company = COALESCE(?, cargo_company),
       tracking_number = COALESCE(?, tracking_number), tracking_url = COALESCE(?, tracking_url), barcode = COALESCE(?, barcode),
       marketplace_product_name = COALESCE(?, marketplace_product_name), unit_price_cents = COALESCE(?, unit_price_cents),
       discount_cents = COALESCE(?, discount_cents), package_total_cents = COALESCE(?, package_total_cents),
-      delivery_address = COALESCE(?, delivery_address), shipment_number = COALESCE(?, shipment_number)
+      delivery_address = COALESCE(?, delivery_address), shipment_number = COALESCE(?, shipment_number),
+      trendyol_cargo_tracking_number = COALESCE(?, trendyol_cargo_tracking_number), trendyol_cargo_payer = COALESCE(?, trendyol_cargo_payer)
       WHERE id = ? AND (marketplace_sku != ? COLLATE NOCASE
         OR (product_id IS NULL AND ? IS NOT NULL)
         OR (order_date IS NULL AND ? IS NOT NULL)
@@ -379,11 +446,15 @@ async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsibu
         OR (discount_cents IS NULL AND ? IS NOT NULL)
         OR (package_total_cents IS NULL AND ? IS NOT NULL)
         OR (delivery_address IS NULL AND ? IS NOT NULL)
-        OR (shipment_number IS NULL AND ? IS NOT NULL))`)
+        OR (shipment_number IS NULL AND ? IS NOT NULL)
+        OR (trendyol_cargo_tracking_number IS NULL AND ? IS NOT NULL)
+        OR (trendyol_cargo_payer IS NULL AND ? IS NOT NULL))`)
       .bind(productId, line.sku, now, line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl,
         line.barcode, line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber,
+        line.trendyolCargoTrackingNumber, line.trendyolCargoPayer,
         id, line.sku, productId, line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl, line.barcode,
-        line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber),
+        line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber,
+        line.trendyolCargoTrackingNumber, line.trendyolCargoPayer),
   ];
   if (line.status === "new" || line.status === "processing") {
     statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = ?, updated_at = ? WHERE id = ? AND shipped_at IS NULL AND cancelled_at IS NULL AND status IS NOT ?")
@@ -555,7 +626,7 @@ export async function getMarketplaceMappings(db: D1Database, marketplace: string
            (SELECT COUNT(*) FROM marketplace_catalog_products c2 WHERE c2.marketplace = c.marketplace AND c2.seller_stock_code = c.seller_stock_code COLLATE NOCASE) = 1))
       WHERE m.id IS NULL AND c.is_active = 1 AND c.marketplace = ?
     ) ORDER BY marketplace_sku`).bind(marketplace, marketplace).all(),
-    db.prepare("SELECT s.id, s.marketplace, s.package_id, s.order_number, s.marketplace_sku, s.quantity, s.status, s.shipped_at, s.cancelled_at, s.stock_deducted, s.updated_at, s.order_date, s.customer_name, s.cargo_company, s.tracking_number, s.tracking_url, s.barcode, s.marketplace_product_name, s.unit_price_cents, s.discount_cents, s.package_total_cents, s.delivery_address, s.shipment_number, p.sku AS product_sku, p.name AS product_name, p.image_url AS product_image_url FROM marketplace_shipment_lines s LEFT JOIN products p ON p.id = s.product_id WHERE s.marketplace = ? ORDER BY COALESCE(s.shipped_at, s.order_date, s.updated_at) DESC LIMIT 1000").bind(marketplace).all(),
+    db.prepare("SELECT s.id, s.marketplace, s.package_id, s.order_number, s.marketplace_sku, s.quantity, s.status, s.shipped_at, s.cancelled_at, s.stock_deducted, s.updated_at, s.order_date, s.customer_name, s.cargo_company, s.tracking_number, s.tracking_url, s.barcode, s.marketplace_product_name, s.unit_price_cents, s.discount_cents, s.package_total_cents, s.delivery_address, s.shipment_number, s.trendyol_cargo_tracking_number, s.trendyol_cargo_payer, p.sku AS product_sku, p.name AS product_name, p.image_url AS product_image_url FROM marketplace_shipment_lines s LEFT JOIN products p ON p.id = s.product_id WHERE s.marketplace = ? ORDER BY COALESCE(s.shipped_at, s.order_date, s.updated_at) DESC LIMIT 1000").bind(marketplace).all(),
   ]);
   return { marketplace, mappings: mappings.results, products: products.results, unmatched: unmatched.results, orders: orders.results, catalog: catalog.results, catalogSummary: catalogSummary ?? { total: 0, active: 0 }, returns: returns.results, sync: sync.results };
 }

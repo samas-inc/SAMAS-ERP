@@ -102,6 +102,38 @@ export function MarketplaceMappingPage() {
   const [printedStickerPackages, setPrintedStickerPackages] = useState<string[]>([]);
   const [printedStickersLoaded, setPrintedStickersLoaded] = useState(false);
 
+  const downloadTrendyolLabels = useCallback(async (orders: OrderLine[]) => {
+    const eligibleOrders = orders.filter((order) => order.tracking_number);
+    if (!eligibleOrders.length) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const zplLabels: string[] = [];
+      for (const order of eligibleOrders) {
+        const response = await fetch(`/api/marketplaces/trendyol/labels/${encodeURIComponent(order.package_id)}`, { method: "POST", cache: "no-store" });
+        const result = await response.json() as { labels?: string[]; error?: string };
+        if (!response.ok) throw new Error(result.error || "Trendyol etiketi alınamadı.");
+        zplLabels.push(...(result.labels || []));
+      }
+      if (!zplLabels.length) throw new Error("Trendyol etiket döndürmedi.");
+      const blob = new Blob([zplLabels.join("\n")], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = eligibleOrders.length === 1 ? `trendyol-etiket-${eligibleOrders[0].order_number || eligibleOrders[0].package_id}.zpl` : `trendyol-etiketler-${new Date().toISOString().slice(0, 10)}.zpl`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice(`${zplLabels.length} Trendyol orijinal ZPL etiketi indirildi. ZPL uyumlu termal yazıcıya gönderin.`);
+    } catch (downloadError) {
+      setError(downloadError instanceof Error ? downloadError.message : "Trendyol etiketi alınamadı.");
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
   useEffect(() => {
     try {
       const stored = localStorage.getItem("samas-marketplace-printed-stickers");
@@ -331,7 +363,7 @@ export function MarketplaceMappingPage() {
             </div>
           </article>)}</div> : <div className="marketplace-empty">İade kaydı bulunamadı.</div>
         ) : visiblePackages.length ? <>
-          <div className="marketplace-bulk-sticker-bar"><label><input type="checkbox" checked={visiblePackages.filter(({ order }) => Boolean(order.tracking_number)).every(({ key }) => selectedVisibleStickerPackages.includes(key)) && visiblePackages.some(({ order }) => Boolean(order.tracking_number))} onChange={(event) => setSelectedStickerPackages(event.target.checked ? visiblePackages.filter(({ order }) => Boolean(order.tracking_number)).map(({ key }) => key) : selectedStickerPackages.filter((key) => !visiblePackages.some((item) => item.key === key)))} /> Tüm kargo barkodu olanları seç</label><button className="secondary-button" disabled={!selectedVisibleStickerPackages.length || busy} onClick={() => setBulkStickerOrders(visiblePackages.filter(({ key, order }) => selectedVisibleStickerPackages.includes(key) && order.tracking_number).map(({ order }) => order))}><Printer size={15} /> Seçilenleri yazdır ({selectedVisibleStickerPackages.length})</button></div>
+          <div className="marketplace-bulk-sticker-bar"><label><input type="checkbox" checked={visiblePackages.filter(({ order }) => Boolean(order.tracking_number)).every(({ key }) => selectedVisibleStickerPackages.includes(key)) && visiblePackages.some(({ order }) => Boolean(order.tracking_number))} onChange={(event) => setSelectedStickerPackages(event.target.checked ? visiblePackages.filter(({ order }) => Boolean(order.tracking_number)).map(({ key }) => key) : selectedStickerPackages.filter((key) => !visiblePackages.some((item) => item.key === key)))} /> Tüm kargo barkodu olanları seç</label><button className="secondary-button" disabled={!selectedVisibleStickerPackages.length || busy} onClick={() => { const orders = visiblePackages.filter(({ key, order }) => selectedVisibleStickerPackages.includes(key) && order.tracking_number).map(({ order }) => order); if (marketplace === "trendyol") void downloadTrendyolLabels(orders); else setBulkStickerOrders(orders); }}><Printer size={15} /> Seçilenleri yazdır ({selectedVisibleStickerPackages.length})</button></div>
           <div className="marketplace-order-cards">{visiblePackages.map(({ key, order, lines }) => {
           const fallbackTotal = lines.reduce((sum, line) => sum + (line.unit_price_cents ?? 0) * line.quantity, 0);
           const packageTotal = order.package_total_cents ?? fallbackTotal;
@@ -351,7 +383,7 @@ export function MarketplaceMappingPage() {
               </section>
               <section className="marketplace-order-card-section marketplace-order-card-summary"><h3>Sipariş özeti</h3><div><span>Kargo firması</span><strong>{order.cargo_company || "—"}</strong></div><div><span>Kargolama tarihi</span><strong>{order.shipped_at ? new Date(order.shipped_at).toLocaleString("tr-TR") : "—"}</strong></div><div><span>İndirim</span><strong>{formatCurrency(order.discount_cents)}</strong></div><div className="marketplace-order-total"><span>Sipariş tutarı</span><strong>{formatCurrency(packageTotal)}</strong></div>{order.tracking_number && <div><span>Kargo takip no</span><strong>{order.tracking_number}</strong></div>}</section>
             </div>
-              <footer className="marketplace-order-card-actions">{order.tracking_number && <label className="marketplace-sticker-select"><input type="checkbox" checked={selectedStickerPackages.includes(key)} onChange={(event) => setSelectedStickerPackages((current) => event.target.checked ? [...new Set([...current, key])] : current.filter((item) => item !== key))} /> Etikete ekle</label>}<button className="secondary-button" onClick={() => setActiveOrder(order)}><Eye size={14} /> Detayları aç</button>{order.tracking_number && <button className="secondary-button" onClick={() => setStickerOrder(order)}><Printer size={14} /> {stickerWasPrinted ? "Yeniden yazdır" : "Sticker barkod yazdır"}</button>}</footer>
+              <footer className="marketplace-order-card-actions">{order.tracking_number && <label className="marketplace-sticker-select"><input type="checkbox" checked={selectedStickerPackages.includes(key)} onChange={(event) => setSelectedStickerPackages((current) => event.target.checked ? [...new Set([...current, key])] : current.filter((item) => item !== key))} /> Etikete ekle</label>}<button className="secondary-button" onClick={() => setActiveOrder(order)}><Eye size={14} /> Detayları aç</button>{order.tracking_number && <button className="secondary-button" onClick={() => marketplace === "trendyol" ? void downloadTrendyolLabels([order]) : setStickerOrder(order)}><Printer size={14} /> {marketplace === "trendyol" ? "Orijinal etiketi indir" : stickerWasPrinted ? "Yeniden yazdır" : "Sticker barkod yazdır"}</button>}</footer>
           </article>;
         })}</div></> : <div className="marketplace-empty">Bu durumda sipariş yok.</div>}
 

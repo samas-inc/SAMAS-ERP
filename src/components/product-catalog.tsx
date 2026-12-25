@@ -134,6 +134,8 @@ export default function ProductCatalog() {
   const [isPreparingImage, setIsPreparingImage] = useState(false);
   const [productToArchive, setProductToArchive] = useState<Product | null>(null);
   const [isArchivingProduct, setIsArchivingProduct] = useState(false);
+  const hasOpenModalRef = useRef(false);
+  hasOpenModalRef.current = Boolean(isCreating || editingProduct || viewingProduct || movementMode || adjustingStock || productToArchive);
 
   useEffect(() => {
     setMovementPeriodRange(getMovementPeriodRange("day", new Date()));
@@ -292,7 +294,9 @@ export default function ProductCatalog() {
   }, []);
 
   useEffect(() => {
+    if (process.env.NODE_ENV === "development") return;
     const checkVersion = async () => {
+      if (document.visibilityState !== "visible" || hasOpenModalRef.current) return;
       try {
         const response = await fetch(`/api/version?t=${Date.now()}`, { cache: "no-store" });
         if (!response.ok) return;
@@ -438,6 +442,9 @@ export default function ProductCatalog() {
   const outboundProductTotals = productMovementTotals
     .filter((total) => total.outbound > 0)
     .sort((a, b) => b.outbound - a.outbound || a.name.localeCompare(b.name, "tr"));
+  const totalMovementQuantity = productMovementTotals.reduce((sum, total) => sum + total.inbound + total.outbound, 0);
+  const inboundQuantityTotal = inboundProductTotals.reduce((sum, total) => sum + total.inbound, 0);
+  const outboundQuantityTotal = outboundProductTotals.reduce((sum, total) => sum + total.outbound, 0);
   const catalogValue = products.reduce((total, product) => total + (product.salePriceCents ?? 0), 0);
   const pageTitles = {
     overview: ["GENEL BAKIŞ", "Genel bakış", "Envanterinin güncel görünümü."],
@@ -889,10 +896,10 @@ export default function ProductCatalog() {
                   >{option.label}</button>)}
                 </div>
               </div>
-              <div className="movement-summary-grid" role="group" aria-label="Hareket sayıları">
-                <article className="movement-stat-card"><span className="movement-stat-icon violet"><ClipboardList size={15} /></span><span>Toplam hareket</span><strong>{periodMovements.length}</strong></article>
-                <article className="movement-stat-card"><span className="movement-stat-icon green"><ArrowDownToLine size={15} /></span><span>Giriş</span><strong>{inboundMovementCount}</strong></article>
-                <article className="movement-stat-card"><span className="movement-stat-icon coral"><ArrowUpRight size={15} /></span><span>Çıkış</span><strong>{outboundMovementCount}</strong></article>
+              <div className="movement-summary-grid" role="group" aria-label="Hareket, ürün ve adet toplamları">
+                <article className="movement-stat-card"><span className="movement-stat-icon violet"><ClipboardList size={15} /></span><div className="movement-stat-copy"><span>Toplam hareket</span><strong>{productMovementTotals.length} ürün · {movementQuantityFormatter.format(totalMovementQuantity)} adet</strong><small>{periodMovements.length} hareket kaydı</small></div></article>
+                <article className="movement-stat-card"><span className="movement-stat-icon green"><ArrowDownToLine size={15} /></span><div className="movement-stat-copy"><span>Giriş</span><strong>{inboundProductTotals.length} ürün · {movementQuantityFormatter.format(inboundQuantityTotal)} adet</strong><small>{inboundMovementCount} hareket kaydı</small></div></article>
+                <article className="movement-stat-card"><span className="movement-stat-icon coral"><ArrowUpRight size={15} /></span><div className="movement-stat-copy"><span>Çıkış</span><strong>{outboundProductTotals.length} ürün · {movementQuantityFormatter.format(outboundQuantityTotal)} adet</strong><small>{outboundMovementCount} hareket kaydı</small></div></article>
               </div>
               <div className="movement-product-summary-grid" role="group" aria-label="Ürün bazlı giriş ve çıkış miktarları">
                 <article className="movement-product-summary-card inbound">

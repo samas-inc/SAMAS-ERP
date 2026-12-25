@@ -1,6 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { handleLoonaRequest } from "./loona";
-import { getMarketplaceMappings, ingestTrendyolWebhook, saveMarketplaceMapping, syncMarketplaces } from "./marketplaces";
+import { getMarketplaceMappings, getTrendyolCommonLabel, ingestTrendyolWebhook, saveMarketplaceMapping, syncMarketplaces } from "./marketplaces";
 
 interface Env {
   DB: D1Database;
@@ -250,6 +250,18 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
     const saved = await saveMarketplaceMapping(env.DB, input.marketplace, input.marketplaceSku, input.productId);
     if (!saved) return json({ error: "Eşleştirme kaydedilemedi. Ürünün aktif olduğundan emin olun." }, 400, origin);
     return json({ saved: true }, 200, origin);
+  }
+
+  const trendyolLabelMatch = url.pathname.match(/^\/api\/marketplaces\/trendyol\/labels\/([^/]+)$/);
+  if (trendyolLabelMatch && method === "POST") {
+    let packageId = "";
+    try { packageId = decodeURIComponent(trendyolLabelMatch[1]).trim(); } catch { /* Invalid URL encoding is handled below. */ }
+    if (!packageId || packageId.length > 160) return json({ error: "Geçerli bir Trendyol paket numarası gerekli." }, 400, origin);
+    try {
+      return json(await getTrendyolCommonLabel(env, packageId), 200, origin);
+    } catch (error) {
+      return json({ error: error instanceof Error ? error.message : "Trendyol etiketi alınamadı." }, 502, origin);
+    }
   }
 
   const mappingMatch = url.pathname.match(/^\/api\/marketplace-mappings\/([0-9a-f-]{36})$/i);
