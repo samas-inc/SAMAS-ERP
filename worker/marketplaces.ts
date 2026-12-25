@@ -6,6 +6,7 @@ export interface MarketplaceEnv {
   TRENDYOL_API_KEY?: string;
   TRENDYOL_API_SECRET?: string;
   TRENDYOL_TOKEN?: string;
+  TRENDYOL_COMMON_LABEL_ENABLED?: string;
   TRENDYOL_WEBHOOK_API_KEY?: string;
   TRENDYOL_WEBHOOK_ID?: string;
   HEPSIBURADA_MERCHANT_ID?: string;
@@ -163,6 +164,9 @@ async function fetchTrendyol(env: MarketplaceEnv, previousSync: string | null): 
 }
 
 export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: string) {
+  if (env.TRENDYOL_COMMON_LABEL_ENABLED !== "true") {
+    throw new Error("Trendyol ortak etiket yetkisi henüz açılmadı. Yetki açılana kadar sipariş Picking durumuna geçirilmedi.");
+  }
   if (!env.TRENDYOL_SELLER_ID || (!env.TRENDYOL_TOKEN && (!env.TRENDYOL_API_KEY || !env.TRENDYOL_API_SECRET))) {
     throw new Error("Trendyol API bilgileri yapılandırılmamış.");
   }
@@ -206,10 +210,16 @@ export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: str
     headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({ format: "ZPL" }),
   });
-  if (!created.ok) throw new Error(`Trendyol etiket isteği ${created.status}: ${created.statusText}`);
+  if (!created.ok) {
+    const detail = (await created.text()).slice(0, 500);
+    throw new Error(`Trendyol etiket isteği ${created.status}: ${detail || created.statusText}`);
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     const response = await fetch(url, { headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json" } });
-    if (!response.ok && response.status !== 404) throw new Error(`Trendyol etiketi alınamadı (${response.status}). Bu gönderi ortak etiket kapsamı dışında olabilir.`);
+    if (!response.ok && response.status !== 404) {
+      const detail = (await response.text()).slice(0, 500);
+      throw new Error(`Trendyol etiketi alınamadı (${response.status}): ${detail || "Bu gönderi ortak etiket kapsamı dışında olabilir."}`);
+    }
     if (response.ok) {
       const result = await response.json() as { data?: Array<{ label?: unknown; format?: unknown }> };
       const labels = Array.isArray(result.data)

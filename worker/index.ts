@@ -10,6 +10,7 @@ interface Env {
   TRENDYOL_API_KEY?: string;
   TRENDYOL_API_SECRET?: string;
   TRENDYOL_TOKEN?: string;
+  TRENDYOL_COMMON_LABEL_ENABLED?: string;
   TRENDYOL_WEBHOOK_API_KEY?: string;
   TRENDYOL_WEBHOOK_ID?: string;
   HEPSIBURADA_MERCHANT_ID?: string;
