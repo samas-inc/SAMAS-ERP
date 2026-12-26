@@ -214,10 +214,20 @@ export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: str
     const detail = (await created.text()).slice(0, 500);
     throw new Error(`Trendyol etiket isteği ${created.status}: ${detail || created.statusText}`);
   }
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let barcodeRegistrationPending = false;
+  const retryDelaysMs = [1_000, 2_000, 3_000, 5_000, 8_000];
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
     const response = await fetch(url, { headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json" } });
     if (!response.ok && response.status !== 404) {
       const detail = (await response.text()).slice(0, 500);
+      if (response.status === 400 && detail.includes("BARCODE_NOT_FOUND_PACKAGE_CREATED")) {
+        barcodeRegistrationPending = true;
+        if (attempt < retryDelaysMs.length) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+          continue;
+        }
+        break;
+      }
       throw new Error(`Trendyol etiketi alınamadı (${response.status}): ${detail || "Bu gönderi ortak etiket kapsamı dışında olabilir."}`);
     }
     if (response.ok) {
@@ -227,7 +237,10 @@ export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: str
         : [];
       if (labels.length) return { labels, format: "ZPL" as const };
     }
-    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500));
+    if (attempt < retryDelaysMs.length) await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+  }
+  if (barcodeRegistrationPending) {
+    throw new Error("Trendyol barkodu henÃ¼z kaydetmedi. Paket Picking durumunda; kÄ±sa sÃ¼re sonra etiketi yeniden yazdÄ±rÄ±n.");
   }
   throw new Error("Trendyol bu gönderi için henüz etiket döndürmedi. Kargo firması ve sipariş durumunu kontrol edin.");
 }
