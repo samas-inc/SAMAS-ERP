@@ -6,6 +6,7 @@ import JsBarcode from "jsbarcode";
 import { init as initZplRenderer, zplToBase64MultipleAsync } from "zpl-renderer-js/external";
 import { formatCurrency, Product } from "@/lib/products";
 import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
+import { LOONA_MARKETPLACE_PREFILL_KEY } from "@/features/loona/marketplace-prefill";
 
 type Marketplace = "trendyol" | "hepsiburada";
 type SummaryPeriod = "daily" | "weekly" | "monthly" | "yearly" | "all";
@@ -83,6 +84,10 @@ function isInSummaryPeriod(value: string | null, period: SummaryPeriod, year: nu
     return date >= monday && date < nextMonday;
   }
   return date >= new Date(now.getFullYear(), now.getMonth(), 1) && date < new Date(now.getFullYear(), now.getMonth() + 1, 1);
+}
+
+function formatCustomerName(value: string) {
+  return value.trim().toLocaleLowerCase("tr-TR").replace(/(^|[\s\-’'])(\p{L})/gu, (_match, separator: string, letter: string) => `${separator}${letter.toLocaleUpperCase("tr-TR")}`);
 }
 
 export function MarketplaceMappingPage() {
@@ -283,6 +288,25 @@ export function MarketplaceMappingPage() {
       setError(`${label} kopyalanamadı.`);
     }
   };
+  const startLoonaRecord = (order: OrderLine) => {
+    const asLocalDate = (value: string | null) => {
+      if (!value) return "";
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return "";
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    };
+    try {
+      sessionStorage.setItem(LOONA_MARKETPLACE_PREFILL_KEY, JSON.stringify({
+        adSoyad: order.customer_name ? formatCustomerName(order.customer_name) : "",
+        siparisNo: order.order_number || "",
+        siparisTarihi: asLocalDate(order.order_date),
+        gonderimTarihi: asLocalDate(order.shipped_at),
+      }));
+      window.location.hash = "#loona";
+    } catch {
+      setError("Loona kayıt formu sipariş bilgileriyle açılamadı.");
+    }
+  };
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -399,7 +423,8 @@ export function MarketplaceMappingPage() {
           <div className="marketplace-order-cards">{visiblePackages.map(({ key, order, lines }) => {
           const fallbackTotal = lines.reduce((sum, line) => sum + (line.unit_price_cents ?? 0) * line.quantity, 0);
           const packageTotal = order.package_total_cents ?? fallbackTotal;
-          const hasLoonaMatch = lines.some((line) => Boolean(line.product_name) && (line.product_name + " " + (line.product_sku || "")).toLocaleLowerCase("tr-TR").includes("loona"));
+          const loonaOrder = lines.find((line) => [line.product_name, line.product_sku, line.marketplace_product_name, line.marketplace_sku].some((value) => Boolean(value) && value!.toLocaleLowerCase("tr-TR").includes("loona")));
+          const hasLoonaMatch = Boolean(loonaOrder);
           const stickerWasPrinted = printedStickerPackages.includes(`${order.marketplace}:${order.package_id || order.id}`);
           return <article className={`marketplace-order-card${stickerWasPrinted ? " is-sticker-printed" : ""}`} key={key}>
             <header className="marketplace-order-card-head">
@@ -415,7 +440,7 @@ export function MarketplaceMappingPage() {
               </section>
               <section className="marketplace-order-card-section marketplace-order-card-summary"><h3>Sipariş özeti</h3><div><span>Kargo firması</span><strong>{order.cargo_company || "—"}</strong></div><div><span>Kargolama tarihi</span><strong>{order.shipped_at ? new Date(order.shipped_at).toLocaleString("tr-TR") : "—"}</strong></div><div><span>İndirim</span><strong>{formatCurrency(order.discount_cents)}</strong></div><div className="marketplace-order-total"><span>Sipariş tutarı</span><strong>{formatCurrency(packageTotal)}</strong></div>{order.tracking_number && <div><span>Kargo takip no</span><strong>{order.tracking_number}</strong></div>}</section>
             </div>
-              <footer className="marketplace-order-card-actions">{order.tracking_number && <label className="marketplace-sticker-select"><input type="checkbox" checked={selectedStickerPackages.includes(key)} onChange={(event) => setSelectedStickerPackages((current) => event.target.checked ? [...new Set([...current, key])] : current.filter((item) => item !== key))} /> Etikete ekle</label>}<button className="secondary-button" onClick={() => setActiveOrder(order)}><Eye size={14} /> Detayları aç</button>{order.tracking_number && <button className="secondary-button" disabled={busy} onClick={() => marketplace === "trendyol" ? void downloadTrendyolLabels([order]) : setStickerOrder(order)}><Printer size={14} /> {marketplace === "trendyol" ? (busy ? "Etiket hazırlanıyor…" : stickerWasPrinted ? "Yeniden yazdır" : "Orijinal etiketi yazdır") : stickerWasPrinted ? "Yeniden yazdır" : "Sticker barkod yazdır"}</button>}</footer>
+              <footer className="marketplace-order-card-actions">{order.tracking_number && <label className="marketplace-sticker-select"><input type="checkbox" checked={selectedStickerPackages.includes(key)} onChange={(event) => setSelectedStickerPackages((current) => event.target.checked ? [...new Set([...current, key])] : current.filter((item) => item !== key))} /> Etikete ekle</label>}<button className="secondary-button" onClick={() => setActiveOrder(order)}><Eye size={14} /> Detayları aç</button>{marketplace === "trendyol" && loonaOrder && <button className="secondary-button" onClick={() => startLoonaRecord(loonaOrder)}><ExternalLink size={14} /> Loona kaydı oluştur</button>}{order.tracking_number && <button className="secondary-button" disabled={busy} onClick={() => marketplace === "trendyol" ? void downloadTrendyolLabels([order]) : setStickerOrder(order)}><Printer size={14} /> {marketplace === "trendyol" ? (busy ? "Etiket hazırlanıyor…" : stickerWasPrinted ? "Yeniden yazdır" : "Orijinal etiketi yazdır") : stickerWasPrinted ? "Yeniden yazdır" : "Sticker barkod yazdır"}</button>}</footer>
           </article>;
         })}</div></> : <div className="marketplace-empty">Bu durumda sipariş yok.</div>}
 

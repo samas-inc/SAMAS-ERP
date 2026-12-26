@@ -4,6 +4,7 @@ import { CalendarDays, Camera, Check, ChevronLeft, ChevronRight, Download, Exter
 import { createPortal } from "react-dom";
 import { CSSProperties, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildLoonaWorkbook } from "@/features/loona/xlsx";
+import { LOONA_MARKETPLACE_PREFILL_KEY, LoonaMarketplacePrefill } from "@/features/loona/marketplace-prefill";
 
 type Page = "home" | "create" | "search" | "all" | "service" | "report";
 type ServiceSource = "all" | "bizden" | "harici";
@@ -618,6 +619,28 @@ export function LoonaApp() {
   const [visitDraft, setVisitDraft] = useState<Draft>(blankDraft);
   const [report, setReport] = useState<Report | null>(null);
   const [reportPeriod, setReportPeriod] = useState<number | "all">(0);
+
+  useEffect(() => {
+    const raw = sessionStorage.getItem(LOONA_MARKETPLACE_PREFILL_KEY);
+    if (!raw) return;
+    sessionStorage.removeItem(LOONA_MARKETPLACE_PREFILL_KEY);
+    try {
+      const prefill = JSON.parse(raw) as Partial<LoonaMarketplacePrefill>;
+      setDraft({
+        ...blankDraft(),
+        adSoyad: typeof prefill.adSoyad === "string" ? prefill.adSoyad : "",
+        siparisNo: typeof prefill.siparisNo === "string" ? prefill.siparisNo : "",
+        siparisTarihi: typeof prefill.siparisTarihi === "string" ? prefill.siparisTarihi : "",
+        gonderimTarihi: typeof prefill.gonderimTarihi === "string" ? prefill.gonderimTarihi : "",
+        platform: "Trendyol",
+        seriNo: "",
+      });
+      setPage("create");
+      window.history.pushState({ ...(window.history.state || {}), loonaPage: "create" }, "", window.location.href);
+    } catch {
+      // Ignore damaged one-time marketplace form data.
+    }
+  }, []);
 
   const refreshActivity = useCallback(async () => { try { setActivity(await rpc<Activity[]>("loonaHareketleriGetir", 8)); setActivityError(""); } catch (cause) { setActivity([]); setActivityError(cause instanceof Error ? cause.message : "Hareketler yüklenemedi."); } }, []);
   const loadRecords = useCallback(async (offset = 0, replace = true, q = recordQuery, platform = recordPlatform, onlyPending = pendingOnly) => {
