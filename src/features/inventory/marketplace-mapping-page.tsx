@@ -298,6 +298,7 @@ export function MarketplaceMappingPage() {
     try {
       sessionStorage.setItem(LOONA_MARKETPLACE_PREFILL_KEY, JSON.stringify({
         adSoyad: order.customer_name ? formatCustomerName(order.customer_name) : "",
+        adres: order.delivery_address || "",
         siparisNo: order.order_number || "",
         siparisTarihi: asLocalDate(order.order_date),
         gonderimTarihi: asLocalDate(order.shipped_at),

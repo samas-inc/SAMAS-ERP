@@ -629,6 +629,7 @@ export function LoonaApp() {
       setDraft({
         ...blankDraft(),
         adSoyad: typeof prefill.adSoyad === "string" ? prefill.adSoyad : "",
+        adres: typeof prefill.adres === "string" ? prefill.adres : "",
         siparisNo: typeof prefill.siparisNo === "string" ? prefill.siparisNo : "",
         siparisTarihi: typeof prefill.siparisTarihi === "string" ? prefill.siparisTarihi : "",
         gonderimTarihi: typeof prefill.gonderimTarihi === "string" ? prefill.gonderimTarihi : "",

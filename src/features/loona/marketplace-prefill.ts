@@ -2,6 +2,7 @@ export const LOONA_MARKETPLACE_PREFILL_KEY = "samas-loona-marketplace-prefill";
 
 export type LoonaMarketplacePrefill = {
   adSoyad: string;
+  adres: string;
   siparisNo: string;
   siparisTarihi: string;
   gonderimTarihi: string;
