@@ -1,6 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { handleLoonaRequest } from "./loona";
-import { getMarketplaceMappings, getTrendyolCommonLabel, ingestTrendyolWebhook, saveMarketplaceMapping, syncMarketplaces } from "./marketplaces";
+import { getHepsiburadaLabel, getMarketplaceMappings, getTrendyolCommonLabel, ingestTrendyolWebhook, saveMarketplaceMapping, syncMarketplaces } from "./marketplaces";
 
 import { announce, connectOrders, type StreamEnv } from "./order-room";
 export { OrderRoom } from "./order-room";
@@ -256,15 +256,16 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
     return json({ saved: true }, 200, origin);
   }
 
-  const trendyolLabelMatch = url.pathname.match(/^\/api\/marketplaces\/trendyol\/labels\/([^/]+)$/);
-  if (trendyolLabelMatch && method === "POST") {
+  const labelMatch = url.pathname.match(/^\/api\/marketplaces\/(trendyol|hepsiburada)\/labels\/([^/]+)$/);
+  if (labelMatch && method === "POST") {
     let packageId = "";
-    try { packageId = decodeURIComponent(trendyolLabelMatch[1]).trim(); } catch { /* Invalid URL encoding is handled below. */ }
-    if (!packageId || packageId.length > 160) return json({ error: "Geçerli bir Trendyol paket numarası gerekli." }, 400, origin);
+    try { packageId = decodeURIComponent(labelMatch[2]).trim(); } catch { /* Invalid URL encoding is handled below. */ }
+    if (!packageId || packageId.length > 160) return json({ error: "Geçerli bir paket numarası gerekli." }, 400, origin);
     try {
-      return json(await getTrendyolCommonLabel(env, packageId), 200, origin);
+      const getLabel = labelMatch[1] === "trendyol" ? getTrendyolCommonLabel : getHepsiburadaLabel;
+      return json(await getLabel(env, packageId), 200, origin);
     } catch (error) {
-      return json({ error: error instanceof Error ? error.message : "Trendyol etiketi alınamadı." }, 502, origin);
+      return json({ error: error instanceof Error ? error.message : "Etiket alınamadı." }, 502, origin);
     }
   }
 

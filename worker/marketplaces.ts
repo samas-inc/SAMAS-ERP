@@ -190,6 +190,28 @@ async function fetchTrendyol(env: MarketplaceEnv, previousSync: string | null): 
   return output;
 }
 
+export async function getHepsiburadaLabel(env: MarketplaceEnv, packageId: string) {
+  const { HEPSIBURADA_MERCHANT_ID: merchant, HEPSIBURADA_USERNAME: agent, HEPSIBURADA_PASSWORD: password } = env;
+  if (!merchant || !agent || !password) throw new Error("Hepsiburada API bilgileri yapılandırılmamış.");
+  const lines = await env.DB.prepare("SELECT status FROM marketplace_shipment_lines WHERE marketplace = 'hepsiburada' AND package_id = ?")
+    .bind(packageId).all<{ status: string }>();
+  if (!lines.results.length || lines.results.some(line => line.status !== "processing")) {
+    throw new Error("Hepsiburada etiketi için paket gönderime hazır olmalı.");
+  }
+  const url = `https://oms-external.hepsiburada.com/packages/merchantid/${encodeURIComponent(merchant)}/packagenumber/${encodeURIComponent(packageId)}/labels?format=png`;
+  const response = await fetch(url, {
+    headers: { Authorization: `Basic ${btoa(`${merchant}:${password}`)}`, "User-Agent": agent, Accept: "application/json" },
+  });
+  if (!response.ok) throw new Error(`Hepsiburada etiketi alınamadı (${response.status}). Paket durumunu kontrol edin.`);
+  const result = await response.json() as { format?: string; data?: unknown[] };
+  const labels = result.data;
+  if (result.format?.toLowerCase() !== "png" || !Array.isArray(labels) || !labels.length ||
+      !labels.every((label): label is string => typeof label === "string" && label.startsWith("iVBORw0KGgo"))) {
+    throw new Error("Hepsiburada geçerli bir PNG etiketi döndürmedi.");
+  }
+  return { labels, format: "PNG" as const };
+}
+
 export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: string) {
   if (env.TRENDYOL_COMMON_LABEL_ENABLED !== "true") {
     throw new Error("Trendyol ortak etiket yetkisi henüz açılmadı. Yetki açılana kadar sipariş Picking durumuna geçirilmedi.");
@@ -209,7 +231,9 @@ export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: str
   }
   const trackingNumber = orderLines.results.find((line) => line.trendyol_cargo_tracking_number)?.trendyol_cargo_tracking_number;
   if (!trackingNumber) throw new Error("Webhook paketinde cargoTrackingNumber yok. Siparişleri eşitleyin; cargoSenderNumber bu etiket servisinde kullanılamaz.");
-  if (orderLines.results.some((line) => line.status === "cancelled")) throw new Error("İptal edilmiş sipariş için Trendyol etiketi alınamaz.");
+  if (orderLines.results.some(line => !["new", "open", "processing"].includes(line.status))) {
+    throw new Error("Trendyol etiketi yalnızca yeni veya işleme alınmış paketler için alınabilir.");
+  }
 
   if (orderLines.results.some((line) => line.status === "new" || line.status === "open")) {
     const lines = orderLines.results.map((line) => ({ lineId: Number(line.line_id), quantity: line.quantity }));
@@ -232,6 +256,26 @@ export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: str
   }
 
   const url = `https://apigw.trendyol.com/integration/sellers/${encodeURIComponent(env.TRENDYOL_SELLER_ID)}/common-label/${encodeURIComponent(trackingNumber)}`;
+  const readLabel = async () => {
+    const response = await fetch(url, { headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json" } });
+    if (!response.ok) {
+      const detail = (await response.text()).slice(0, 500);
+      if (response.status === 404 || (response.status === 400 && detail.includes("BARCODE_NOT_FOUND_PACKAGE_CREATED"))) return null;
+      throw new Error(`Trendyol etiketi alınamadı (${response.status}): ${detail || response.statusText}`);
+    }
+    if (response.status === 204) return null;
+    const result = await response.json() as { data?: Array<{ label?: unknown }> };
+    if (!Array.isArray(result.data) || !result.data.length) return null;
+    const labels = result.data.map(item => item?.label);
+    if (!labels.every((value): value is string => typeof value === "string" && value.includes("^XA") && value.includes("^XZ"))) {
+      throw new Error("Trendyol eksik veya geçersiz ZPL etiketi döndürdü.");
+    }
+    return { labels, format: "ZPL" as const };
+  };
+  if (orderLines.results.every(line => line.status === "processing")) {
+    const existing = await readLabel();
+    if (existing) return existing;
+  }
   const created = await fetch(url, {
     method: "POST",
     headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json", "Content-Type": "application/json" },
@@ -241,35 +285,12 @@ export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: str
     const detail = (await created.text()).slice(0, 500);
     throw new Error(`Trendyol etiket isteği ${created.status}: ${detail || created.statusText}`);
   }
-  let barcodeRegistrationPending = false;
-  const retryDelaysMs = [1_000, 2_000, 3_000, 5_000, 8_000];
-  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
-    const response = await fetch(url, { headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json" } });
-    if (!response.ok && response.status !== 404) {
-      const detail = (await response.text()).slice(0, 500);
-      if (response.status === 400 && detail.includes("BARCODE_NOT_FOUND_PACKAGE_CREATED")) {
-        barcodeRegistrationPending = true;
-        if (attempt < retryDelaysMs.length) {
-          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
-          continue;
-        }
-        break;
-      }
-      throw new Error(`Trendyol etiketi alınamadı (${response.status}): ${detail || "Bu gönderi ortak etiket kapsamı dışında olabilir."}`);
-    }
-    if (response.ok) {
-      const result = await response.json() as { data?: Array<{ label?: unknown; format?: unknown }> };
-      const labels = Array.isArray(result.data)
-        ? result.data.map((item) => item?.label).filter((label): label is string => typeof label === "string" && label.trim().length > 0)
-        : [];
-      if (labels.length) return { labels, format: "ZPL" as const };
-    }
-    if (attempt < retryDelaysMs.length) await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+  for (const delay of [0, 1_000, 2_000, 3_000, 5_000, 8_000]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    const label = await readLabel();
+    if (label) return label;
   }
-  if (barcodeRegistrationPending) {
-    throw new Error("Trendyol barkodu henÃ¼z kaydetmedi. Paket Picking durumunda; kÄ±sa sÃ¼re sonra etiketi yeniden yazdÄ±rÄ±n.");
-  }
-  throw new Error("Trendyol bu gönderi için henüz etiket döndürmedi. Kargo firması ve sipariş durumunu kontrol edin.");
+  throw new Error("Trendyol barkodu henüz kaydetmedi. Paket işleme alındı. Kısa süre sonra yeniden deneyin.");
 }
 
 function hepsiLines(data: unknown, status: ShipmentLine["status"]): ShipmentLine[] {

@@ -260,8 +260,6 @@ h1, h2 { font-family: var(--font-heading); }
 .marketplace-return-note { margin: 0; padding: 9px; color: #e9c58e; background: rgb(243 176 76 / 8%); border-radius: 8px; font-size: 10px; }
 .marketplace-address-detail { grid-column: 1 / -1; }
 .marketplace-address-detail .marketplace-copy-value { width: 100%; align-items: flex-start; justify-content: space-between; font-size: 11px; line-height: 1.5; }
-.marketplace-print-only { display: none; }
-@media print { @page { size: 100mm 150mm; margin: 4mm; } body * { visibility: hidden !important; } .marketplace-print-only, .marketplace-print-only * { visibility: visible !important; } .marketplace-print-only { display: block !important; position: fixed; inset: 0; padding: 0; color: #111; background: #fff; } .marketplace-print-sticker { display: grid; gap: 8px; width: 92mm; padding: 5mm; color: #111; font: 10pt Arial, sans-serif; } .marketplace-print-sticker > strong { font-size: 13pt; } .marketplace-print-sticker > span { overflow-wrap: anywhere; } .marketplace-print-sticker svg { width: 100%; height: auto; } }
 .marketplace-package-lines { display: grid; gap: 7px; margin-top: 12px; padding: 13px; background: rgb(7 9 16 / 25%); border: 1px solid rgb(255 255 255 / 7%); border-radius: 10px; }
 .marketplace-package-lines h3 { margin: 0 0 3px; color: #c9bcff; font-size: 12px; }
 .marketplace-package-lines > div { display: flex; justify-content: space-between; gap: 12px; padding-top: 7px; border-top: 1px solid rgb(255 255 255 / 7%); color: #d8d7e2; font-size: 11px; }
@@ -321,11 +319,9 @@ h1, h2 { font-family: var(--font-heading); }
 .marketplace-bulk-sticker-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid rgb(255 255 255 / 7%); }
 .marketplace-bulk-sticker-bar label, .marketplace-sticker-select { display: inline-flex; align-items: center; gap: 7px; color: #aeb4c7; font-size: 10px; }
 .marketplace-bulk-sticker-bar input, .marketplace-sticker-select input { accent-color: #9278f4; }
-.marketplace-print-only.marketplace-bulk-print { display: none; }
 @media (max-width: 1050px) { .marketplace-order-cards { grid-template-columns: minmax(0, 1fr); } .marketplace-order-card-layout { grid-template-columns: minmax(0, 1.35fr) minmax(140px, .8fr) minmax(155px, .9fr); } }
 @media (max-width: 760px) { .marketplace-order-card-layout { grid-template-columns: minmax(0, 1fr) minmax(145px, .8fr); } .marketplace-order-card-products { grid-row: span 2; border-bottom: 0; } .marketplace-order-card-buyer { border-right: 0; border-bottom: 1px solid #e4e7ec; } }
 @media (max-width: 560px) { .marketplace-order-cards { grid-template-columns: minmax(0, 1fr); padding: 8px; } .marketplace-order-card-head { flex-wrap: wrap; } .marketplace-order-status { margin-left: 0; } .marketplace-order-card-layout { grid-template-columns: minmax(0, 1fr); } .marketplace-order-card-products { grid-row: auto; } .marketplace-order-card-section { border-right: 0; border-bottom: 1px solid #e4e7ec; } .marketplace-order-card-summary { border-bottom: 0; } .marketplace-bulk-sticker-bar { align-items: flex-start; flex-direction: column; } }
-@media print { .marketplace-print-only.marketplace-bulk-print { display: block !important; } .marketplace-bulk-print .marketplace-print-sticker { break-after: page; page-break-after: always; } .marketplace-bulk-print .marketplace-print-sticker:last-child { break-after: auto; page-break-after: auto; } }
 .catalog-heading { position: relative; display: flex; min-height: 75px; align-items: center; justify-content: space-between; gap: 14px; padding: 0 22px; border-bottom: 1px solid rgb(255 255 255 / 7%); }
 .catalog-heading h2 { display: flex; align-items: center; gap: 10px; color: #eeedf8; font-size: 14px; font-weight: 650; letter-spacing: -.3px; }
 .table-count { display: inline-grid; min-width: 23px; height: 22px; padding: 0 6px; color: #beb1ff; background: rgb(148 123 248 / 12%); border: 1px solid rgb(173 153 255 / 15%); border-radius: 7px; font: 600 10px var(--font-body); place-items: center; }
