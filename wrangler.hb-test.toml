@@ -1,0 +1,13 @@
+name = "samas-hb-test"
+main = "worker/hb-test.ts"
+compatibility_date = "2026-12-07"
+workers_dev = true
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "RECEIPTS"
+class_name = "TestReceipts"
+
+[[migrations]]
+tag = "receipts-v1"
+new_sqlite_classes = ["TestReceipts"]

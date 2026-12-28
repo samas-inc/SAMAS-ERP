@@ -1455,6 +1455,9 @@ h1, h2 { font-family: var(--font-heading); }
 .marketplace-order-card-section { padding: 9px 12px; }
 .marketplace-order-card-section h3 { margin-bottom: 6px; }
 .marketplace-order-card-item { grid-template-columns: 42px minmax(0, 1fr) auto; padding: 6px; }
+.marketplace-item-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.marketplace-item-heading strong { overflow-wrap: anywhere; }
+.marketplace-item-quantity { padding: 3px 8px; border-radius: 6px; background: #ede9fe; color: #5135ad; font-size: 14px; font-weight: 700; line-height: 1.25; white-space: nowrap; }
 .marketplace-order-card-item > img, .marketplace-order-card-item > .marketplace-product-image-empty { width: 42px; height: 42px; }
 .marketplace-order-card-actions { min-height: 38px; }
 .marketplace-order-card-actions .marketplace-sticker-select { margin-right: auto; }
@@ -1469,6 +1472,8 @@ h1, h2 { font-family: var(--font-heading); }
 .marketplace-order-overview > article > small { color: #7f879b; font-size: 9px; }
 .marketplace-order-overview > .marketplace-order-overview-total { background: linear-gradient(120deg, rgb(130 102 235 / 20%), rgb(28 30 46 / 88%)); border-color: rgb(165 142 255 / 25%); }
 .marketplace-order-overview-total > strong { color: #c9bcff !important; }
+.marketplace-active-packages { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 7px; padding-top: 8px; border-top: 1px solid rgb(255 255 255 / 9%); color: #bbc1d4; font-size: 11px; }
+.marketplace-active-packages b { color: #d1c6ff; font: 700 15px var(--font-heading); }
 @media (max-width: 620px) { .marketplace-order-overview { grid-template-columns: 1fr; gap: 8px; } .marketplace-order-overview > article { padding: 10px 13px; } .marketplace-order-overview > article > strong { font-size: 20px; } }
 .marketplace-summary-periods { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: -9px; }
 .marketplace-summary-periods button, .marketplace-summary-periods select { min-height: 32px; padding: 0 11px; color: #aeb4c7; background: rgb(25 28 43 / 78%); border: 1px solid rgb(255 255 255 / 9%); border-radius: 7px; font: 600 10px var(--font-body); cursor: pointer; }

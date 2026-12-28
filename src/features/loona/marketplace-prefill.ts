@@ -1,6 +1,7 @@
 export const LOONA_MARKETPLACE_PREFILL_KEY = "samas-loona-marketplace-prefill";
 
 export type LoonaMarketplacePrefill = {
+  platform: "Trendyol" | "Hepsiburada";
   adSoyad: string;
   adres: string;
   siparisNo: string;

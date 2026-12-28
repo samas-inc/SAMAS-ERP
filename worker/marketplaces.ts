@@ -1,6 +1,8 @@
 import type { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 
-export interface MarketplaceEnv {
+import { announce, type StreamEnv } from "./order-room";
+
+export interface MarketplaceEnv extends StreamEnv {
   DB: D1Database;
   TRENDYOL_SELLER_ID?: string;
   TRENDYOL_API_KEY?: string;
@@ -29,6 +31,8 @@ type ShipmentLine = {
   trackingUrl: string | null;
   barcode: string | null;
   productName: string | null;
+  imageUrl: string | null;
+  hbSku?: string | null;
   unitPriceCents: number | null;
   discountCents: number | null;
   packageTotalCents: number | null;
@@ -41,6 +45,22 @@ type ShipmentLine = {
 const asObject = (v: unknown): Record<string, unknown> => v && typeof v === "object" ? v as Record<string, unknown> : {};
 const str = (v: unknown) => v == null ? "" : String(v);
 const nonEmpty = (value: unknown) => str(value).trim() || null;
+const pick = (object: Record<string, unknown>, ...keys: string[]) => {
+  for (const key of keys) if (object[key] != null && object[key] !== "") return object[key];
+  return undefined;
+};
+function addressText(value: unknown): string | null {
+  if (typeof value === "string") return nonEmpty(value);
+  const address = asObject(value);
+  const parts = [
+    pick(address, "AddressDetail", "addressDetail", "Address", "address"),
+    pick(address, "District", "district"),
+    pick(address, "Town", "town"),
+    pick(address, "City", "city"),
+    pick(address, "Country", "country", "CountryCode", "countryCode"),
+  ].map(nonEmpty).filter((part): part is string => Boolean(part));
+  return parts.length ? [...new Set(parts)].join(", ") : null;
+}
 function isoDate(value: unknown): string | null {
   if (value == null || value === "") return null;
   const numeric = Number(value);
@@ -62,6 +82,12 @@ async function marketplaceFetch(url: string, authorization: string, userAgent: s
   const response = await fetch(url, { headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json" } });
   if (!response.ok) throw new Error(`Pazaryeri API ${response.status}: ${response.statusText}`);
   return await response.json() as unknown;
+}
+
+async function marketplaceFetchPage(url: string, authorization: string, userAgent: string) {
+  const response = await fetch(url, { headers: { Authorization: authorization, "User-Agent": userAgent, Accept: "application/json" } });
+  if (!response.ok) throw new Error(`Pazaryeri API ${response.status}: ${response.statusText}`);
+  return { data: await response.json() as unknown, headers: response.headers };
 }
 
 function trendyolLines(data: unknown, status: ShipmentLine["status"]): ShipmentLine[] {
@@ -101,6 +127,7 @@ function trendyolLines(data: unknown, status: ShipmentLine["status"]): ShipmentL
       trackingUrl: nonEmpty(pack.cargoTrackingLink),
       barcode: nonEmpty(line.barcode),
       productName: nonEmpty(line.productName),
+      imageUrl: nonEmpty(pick(line, "imageUrl", "ImageUrl", "image", "Image")),
       unitPriceCents: cents(line.lineUnitPrice ?? unitPrice),
       discountCents: cents(pack.packageTotalDiscount ?? pack.totalDiscount ?? line.lineTotalDiscount ?? (Number(line.lineSellerDiscount ?? 0) + Number(line.lineTyDiscount ?? 0))),
       packageTotalCents: cents(pack.packageTotalPrice ?? pack.totalPrice),
@@ -247,43 +274,60 @@ export async function getTrendyolCommonLabel(env: MarketplaceEnv, packageId: str
 
 function hepsiLines(data: unknown, status: ShipmentLine["status"]): ShipmentLine[] {
   const root = asObject(data);
-  const packages = Array.isArray(root.items) ? root.items : Array.isArray(root) ? root : Array.isArray(root.data) ? root.data : [];
+  const packages = Array.isArray(root.items) ? root.items : Array.isArray(data) ? data : Array.isArray(root.data) ? root.data : Array.isArray(root.Items) ? root.Items : [];
   const result: ShipmentLine[] = [];
   for (const rawPackage of packages) {
     const pack = asObject(rawPackage);
-    const packageId = str(pack.packageNumber ?? pack.PackageNumber ?? pack.id ?? pack.Id);
-    const orderNumber = str(pack.orderNumber ?? pack.OrderNumber);
-    const lines = Array.isArray(pack.items) ? pack.items : Array.isArray(pack.Items) ? pack.Items : Array.isArray(pack.lineItems) ? pack.lineItems : [rawPackage];
+    const customer = asObject(pick(pack, "customer", "Customer"));
+    const packageId = str(pick(pack, "packageNumber", "PackageNumber", "id", "Id", "orderId", "OrderId"));
+    const packageOrderNumber = str(pick(pack, "orderNumber", "OrderNumber"));
+    const lineItems = pick(pack, "items", "Items", "lineItems", "LineItems");
+    const lines = Array.isArray(lineItems) ? lineItems : [rawPackage];
     for (const rawLine of lines) {
       const line = asObject(rawLine);
-      const quantity = Number(line.quantity ?? line.Quantity);
-      const sku = str(line.merchantSku ?? line.MerchantSku ?? line.sku ?? line.Sku);
-      const lineId = str(line.id ?? line.Id ?? line.lineItemId ?? line.LineItemId);
-      const resolvedPackageId = packageId || str(line.packageNumber ?? line.PackageNumber) || orderNumber;
+      const lineCustomer = asObject(pick(line, "customer", "Customer"));
+      const orderNumber = nonEmpty(pick(line, "orderNumber", "OrderNumber")) ?? packageOrderNumber;
+      const quantity = Number(pick(line, "quantity", "Quantity"));
+      const sku = str(pick(line, "merchantSku", "MerchantSku", "merchantSKU", "sku", "Sku"));
+      const lineId = str(pick(line, "id", "Id", "lineItemId", "LineItemId", "orderLineId", "OrderLineId"));
+      const resolvedPackageId = packageId || str(pick(line, "packageNumber", "PackageNumber", "orderId", "OrderId")) || orderNumber;
       const rawDate = status === "cancelled"
-        ? line.cancelDate ?? line.CancelDate ?? pack.cancelDate ?? pack.CancelDate
+        ? pick(line, "cancelDate", "CancelDate") ?? pick(pack, "cancelDate", "CancelDate")
         : status === "delivered"
-          ? pack.deliveredDate ?? pack.DeliveredDate ?? pack.deliveryDate ?? pack.DeliveryDate
+          ? pick(pack, "deliveredDate", "DeliveredDate", "deliveryDate", "DeliveryDate")
           : status === "shipped"
-            ? pack.shippedDate ?? pack.ShippedDate
-            : line.orderDate ?? line.OrderDate ?? pack.orderDate ?? pack.OrderDate;
-      const occurredAt = str(rawDate) || new Date().toISOString();
-      const linePrice = asObject(line.unitPrice ?? line.price);
-      const totalPrice = asObject(line.totalPrice);
+            ? pick(pack, "shippedDate", "ShippedDate")
+            : pick(line, "orderDate", "OrderDate") ?? pick(pack, "orderDate", "OrderDate");
+      // OMS returns Turkish wall time without an offset for shipment dates.
+      const timestamp = str(rawDate);
+      if (status === "shipped" && !timestamp) continue;
+      const occurredAt = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?$/.test(timestamp)
+        ? timestamp + "+03:00" : timestamp || new Date().toISOString();
+      const linePrice = asObject(pick(line, "unitPrice", "UnitPrice", "price", "Price"));
+      const totalPrice = asObject(pick(line, "totalPrice", "TotalPrice"));
+      const address = pick(pack, "shippingAddress", "ShippingAddress", "shippingAddressDetail", "ShippingAddressDetail", "deliveryAddress", "DeliveryAddress", "address", "Address")
+        ?? pick(line, "shippingAddress", "ShippingAddress", "deliveryAddress", "DeliveryAddress");
+      const imageFormat = nonEmpty(pick(line, "productImageUrlFormat", "ProductImageUrlFormat", "productImageUrl", "ProductImageUrl"));
+      const packageTotal = pick(pack, "totalPrice", "TotalPrice");
+      const packageTotalObject = asObject(packageTotal);
+      const customerAddress = asObject(pick(line, "customerDelivery", "CustomerDelivery"));
       if (resolvedPackageId && lineId && sku && quantity > 0) result.push({
         packageId: resolvedPackageId, lineId, orderNumber, sku, quantity, status, occurredAt,
-        orderDate: isoDate(line.orderDate ?? line.OrderDate ?? pack.orderDate ?? pack.OrderDate),
-        customerName: nonEmpty(line.customerName ?? line.CustomerName ?? pack.customerName ?? pack.CustomerName),
-        cargoCompany: nonEmpty(pack.cargoCompany ?? pack.CargoCompany ?? pack.cargoProviderName),
-        trackingNumber: nonEmpty(pack.trackingInfoCode ?? pack.trackingNumber ?? pack.trackingCode ?? pack.barcode),
-        trackingUrl: nonEmpty(pack.trackingInfoUrl ?? pack.trackingUrl),
-        barcode: nonEmpty(line.barcode ?? line.Barcode),
-        productName: nonEmpty(line.name ?? line.productName ?? line.ProductName),
-        unitPriceCents: cents(linePrice.amount ?? line.priceAmount ?? Number(totalPrice.amount) / Math.max(1, quantity)),
-        discountCents: cents(line.discountAmount ?? line.discount ?? 0),
-        packageTotalCents: cents(pack.totalPrice ?? pack.TotalPrice ?? Number(totalPrice.amount)),
-        deliveryAddress: nonEmpty(pack.deliveryAddress ?? pack.address ?? line.deliveryAddress),
-        shipmentNumber: nonEmpty(pack.shipmentNumber ?? pack.ShipmentNumber),
+        orderDate: isoDate(pick(line, "orderDate", "OrderDate") ?? pick(pack, "orderDate", "OrderDate")),
+        customerName: nonEmpty(pick(line, "customerName", "CustomerName", "recipientName", "RecipientName") ?? pick(lineCustomer, "name", "Name") ?? pick(customerAddress, "recipientName", "RecipientName", "name", "Name") ?? pick(pack, "customerName", "CustomerName", "recipientName", "RecipientName") ?? pick(customer, "name", "Name")),
+        cargoCompany: nonEmpty(pick(pack, "cargoCompany", "CargoCompany", "cargoProviderName", "CargoProviderName")),
+        trackingNumber: nonEmpty(pick(pack, "trackingInfoCode", "TrackingInfoCode", "trackingNumber", "TrackingNumber", "trackingCode", "TrackingCode", "barcode", "Barcode")),
+        trackingUrl: nonEmpty(pick(pack, "trackingInfoUrl", "TrackingInfoUrl", "trackingUrl", "TrackingUrl")),
+        barcode: nonEmpty(pick(line, "barcode", "Barcode")),
+        productName: nonEmpty(pick(line, "name", "Name", "productName", "ProductName")),
+        hbSku: nonEmpty(pick(line, "hbSku", "HbSku", "sku", "Sku")),
+        imageUrl: imageFormat?.replaceAll("{size}", "222-222") ?? null,
+        unitPriceCents: cents(pick(linePrice, "amount", "Amount") ?? pick(line, "priceAmount", "PriceAmount") ?? Number(pick(totalPrice, "amount", "Amount")) / Math.max(1, quantity)),
+        discountCents: cents(pick(line, "discountAmount", "DiscountAmount", "discount", "Discount")
+          ?? Number(pick(line, "totalHBDiscount", "TotalHBDiscount") ?? 0) + Number(pick(line, "totalMerchantDiscount", "TotalMerchantDiscount") ?? 0)),
+        packageTotalCents: cents(pick(packageTotalObject, "amount", "Amount") ?? (typeof packageTotal === "number" ? packageTotal : undefined) ?? pick(totalPrice, "amount", "Amount")),
+        deliveryAddress: addressText(address),
+        shipmentNumber: nonEmpty(pick(pack, "shipmentNumber", "ShipmentNumber")),
         trendyolCargoTrackingNumber: null,
         trendyolCargoPayer: null,
       });
@@ -292,11 +336,53 @@ function hepsiLines(data: unknown, status: ShipmentLine["status"]): ShipmentLine
   return result;
 }
 
-async function fetchHepsiburada(env: MarketplaceEnv): Promise<ShipmentLine[]> {
+async function hepsiPackageLines(env: MarketplaceEnv, authorization: string, merchantId: string, data: unknown, status: ShipmentLine["status"]): Promise<ShipmentLine[]> {
+  const root = asObject(data);
+  const packages = Array.isArray(root.items) ? root.items : Array.isArray(data) ? data : Array.isArray(root.data) ? root.data : [];
+  const result: ShipmentLine[] = [];
+  for (const rawPackage of packages) {
+    const pack = asObject(rawPackage);
+    const packageNumber = str(pick(pack, "packageNumber", "PackageNumber"));
+    const rawOrderNumbers = pick(pack, "orderNumbers", "OrderNumbers");
+    const orderNumbers = Array.isArray(rawOrderNumbers)
+      ? rawOrderNumbers.map(str).filter(Boolean)
+      : [str(pick(pack, "orderNumber", "OrderNumber") ?? rawOrderNumbers)].filter(Boolean);
+    for (const orderNumber of orderNumbers) {
+      const detailUrl = `https://oms-external.hepsiburada.com/orders/merchantid/${merchantId}/ordernumber/${encodeURIComponent(orderNumber)}`;
+      const detail = asObject(await marketplaceFetch(detailUrl, authorization, env.HEPSIBURADA_USERNAME || "SAMAS-ERP"));
+      const orderItems = Array.isArray(detail.items) ? detail.items.map(asObject) : [];
+      const hasItemPackageNumbers = orderItems.some((item) => pick(item, "packageNumber", "PackageNumber") != null);
+      const matchingItems = packageNumber && hasItemPackageNumbers
+        ? orderItems.filter((item) => str(pick(item, "packageNumber", "PackageNumber")) === packageNumber)
+        : orderItems;
+      if (matchingItems.length === 0) continue;
+      result.push(...hepsiLines({ items: [{
+        ...pack,
+        orderNumber,
+        orderDate: pick(pack, "orderDate", "OrderDate") ?? detail.orderDate ?? detail.createdDate,
+        customer: detail.customer,
+        deliveryAddress: detail.deliveryAddress,
+        items: matchingItems,
+      }] }, status));
+    }
+  }
+  return result;
+}
+
+async function fetchHepsiburada(env: MarketplaceEnv, openOnly = false) {
   if (!env.HEPSIBURADA_MERCHANT_ID || !env.HEPSIBURADA_USERNAME || !env.HEPSIBURADA_PASSWORD) throw new Error("Hepsiburada API bilgileri yapılandırılmamış.");
   const merchantId = encodeURIComponent(env.HEPSIBURADA_MERCHANT_ID);
-  const authorization = `Basic ${btoa(`${env.HEPSIBURADA_USERNAME}:${env.HEPSIBURADA_PASSWORD}`)}`;
+  // Hepsiburada authenticates OMS requests with Merchant ID + service key;
+  // the integrator username is sent in User-Agent.
+  const authorization = `Basic ${btoa(`${env.HEPSIBURADA_MERCHANT_ID}:${env.HEPSIBURADA_PASSWORD}`)}`;
   const output: ShipmentLine[] = [];
+  const delivered = new Set<string>();
+  const undelivered = new Set<string>();
+  const known = openOnly ? { results: [] } : await env.DB.prepare(`SELECT package_id FROM marketplace_shipment_lines
+    WHERE marketplace = 'hepsiburada' GROUP BY package_id
+    HAVING MIN(status IN ('shipped', 'delivered') AND shipped_at IS NOT NULL AND order_date IS NOT NULL) = 1`)
+    .all<{ package_id: string }>();
+  const shippedPackages = new Set(known.results.map(row => row.package_id));
   const feeds = [
     { path: "orders/merchantid", suffix: "", status: "new" },
     { path: "packages/merchantid", suffix: "", status: "processing" },
@@ -306,17 +392,49 @@ async function fetchHepsiburada(env: MarketplaceEnv): Promise<ShipmentLine[]> {
     { path: "orders/merchantid", suffix: "/cancelled", status: "cancelled" },
   ] as const;
   for (const { path, suffix, status } of feeds) {
-    for (let offset = 0; offset < 2500; offset += 50) {
-      const url = `https://oms-external.hepsiburada.com/${path}/${merchantId}${suffix}?limit=50&offset=${offset}`;
-      const data = await marketplaceFetch(url, authorization, "SAMAS-ERP");
-      const lines = hepsiLines(data, status);
-      output.push(...lines);
+    if (openOnly && suffix) continue;
+    const limit = path === "packages/merchantid" && suffix === "" ? 10 : 50;
+    for (let offset = 0; offset < 2500; offset += limit) {
+      // The open-package feed defaults to the last 24 hours. Keep a rolling
+      // 30-day window so older packages still awaiting shipment are included.
+      const timespan = path === "packages/merchantid" && suffix === "" ? "&timespan=720" : "";
+      const url = `https://oms-external.hepsiburada.com/${path}/${merchantId}${suffix}?limit=${limit}&offset=${offset}${timespan}`;
+      const page = await marketplaceFetchPage(url, authorization, env.HEPSIBURADA_USERNAME);
+      const data = page.data;
       const root = asObject(data);
-      const total = Number(root.totalCount ?? root.totalcount ?? root.total ?? 0);
-      if (lines.length === 0 || (total > 0 && offset + 50 >= total)) break;
+      const items = Array.isArray(data) ? data : [root.items, root.Items, root.data].find(Array.isArray) ?? [];
+      // Terminal feeds contain package headers only. Pagination follows headers, not parsed lines.
+      if (suffix === "/delivered" || suffix === "/undelivered") {
+        const packages = suffix === "/delivered" ? delivered : undelivered;
+        for (const item of items) {
+          const number = nonEmpty(pick(asObject(item), "PackageNumber", "packageNumber"));
+          if (number) packages.add(number);
+        }
+      }
+      const lines = suffix === "/shipped"
+        ? await hepsiPackageLines(env, authorization, merchantId, items.filter(item =>
+            !shippedPackages.has(str(pick(asObject(item), "PackageNumber", "packageNumber")))), status)
+        : hepsiLines(data, status);
+      output.push(...lines);
+      const total = Number(root.totalCount ?? root.totalcount ?? root.total
+        ?? page.headers.get("totalcount") ?? page.headers.get("total-count") ?? 0);
+      if (!items.length || (total > 0 && offset + items.length >= total)) break;
     }
   }
-  return output;
+  return { lines: output, delivered, undelivered };
+}
+
+async function updateHepsiPackageStatuses(db: D1Database, packages: Awaited<ReturnType<typeof fetchHepsiburada>>) {
+  const updates: D1PreparedStatement[] = [];
+  for (const status of ["undelivered", "delivered"] as const) {
+    const ids = [...packages[status]];
+    if (!ids.length) continue;
+    updates.push(db.prepare(`UPDATE marketplace_shipment_lines SET status = ?, updated_at = ?
+      WHERE marketplace = 'hepsiburada' AND package_id IN (SELECT value FROM json_each(?))
+        AND cancelled_at IS NULL AND status IN ('shipped', 'undelivered') AND status != ?`)
+      .bind(status, new Date().toISOString(), JSON.stringify(ids), status));
+  }
+  return updates.length > 0 && (await db.batch(updates)).some(result => result.meta.changes > 0);
 }
 
 async function syncTrendyolCatalog(env: MarketplaceEnv) {
@@ -373,6 +491,130 @@ async function syncTrendyolCatalog(env: MarketplaceEnv) {
   const removed = oldRows.results.filter((row) => !presentSkus.has(row.marketplace_sku.toLowerCase()));
   for (let offset = 0; offset < removed.length; offset += 50) {
     await env.DB.batch(removed.slice(offset, offset + 50).map((row) => env.DB.prepare("DELETE FROM marketplace_catalog_products WHERE marketplace = 'trendyol' AND marketplace_sku = ?").bind(row.marketplace_sku)));
+  }
+}
+
+async function syncHepsiburadaCatalog(env: MarketplaceEnv, lines: ShipmentLine[]) {
+  const orderImages = new Map<string, string>();
+  for (const line of lines) {
+    if (line.hbSku && line.imageUrl?.startsWith("https://productimages.hepsiburada.net/")) {
+      orderImages.set(line.hbSku.toUpperCase(), line.imageUrl);
+    }
+  }
+  if (!env.HEPSIBURADA_MERCHANT_ID || !env.HEPSIBURADA_USERNAME || !env.HEPSIBURADA_PASSWORD) {
+    throw new Error("Hepsiburada API bilgileri yapÄ±landÄ±rÄ±lmamÄ±ÅŸ.");
+  }
+  const merchantId = encodeURIComponent(env.HEPSIBURADA_MERCHANT_ID);
+  const authorization = `Basic ${btoa(`${env.HEPSIBURADA_MERCHANT_ID}:${env.HEPSIBURADA_PASSWORD}`)}`;
+  const userAgent = env.HEPSIBURADA_USERNAME;
+  const products: Record<string, unknown>[] = [];
+  for (let page = 0; page < 100; page++) {
+    const data = asObject(await marketplaceFetch(
+      `https://mpop.hepsiburada.com/product/api/products/all-products-of-merchant/${merchantId}?page=${page}&size=100`,
+      authorization,
+      userAgent,
+    ));
+    const items = Array.isArray(data.data) ? data.data.map(asObject) : [];
+    products.push(...items);
+    const totalPages = Number(data.totalPages ?? page + (items.length ? 2 : 1));
+    if (items.length === 0 || page + 1 >= totalPages) break;
+  }
+  if (products.length === 0) throw new Error("Hepsiburada ürün kataloğu boş geldi; mevcut katalog korundu.");
+  const productByHbSku = new Map<string, Record<string, unknown>>();
+  for (const product of products) {
+    const hbSku = nonEmpty(pick(product, "hbSku", "HbSku"));
+    if (hbSku && !productByHbSku.has(hbSku.toLowerCase())) productByHbSku.set(hbSku.toLowerCase(), product);
+  }
+
+  const listings: Record<string, unknown>[] = [];
+  for (let offset = 0; offset < 10000; offset += 100) {
+    const result = asObject(await marketplaceFetch(
+      `https://listing-external.hepsiburada.com/listings/merchantid/${merchantId}?offset=${offset}&limit=100`,
+      authorization,
+      userAgent,
+    ));
+    const pageListings = Array.isArray(result.listings) ? result.listings.map(asObject) : [];
+    listings.push(...pageListings);
+    const total = Number(result.totalCount ?? 0);
+    if (pageListings.length === 0 || (total > 0 && offset + pageListings.length >= total) || pageListings.length < 100) break;
+  }
+  if (listings.length === 0) throw new Error("Hepsiburada listelemeleri boş geldi; mevcut katalog korundu.");
+
+  const missingBarcodes = products.filter(product => !orderImages.has(str(product.hbSku).toUpperCase()))
+    .map(product => nonEmpty(product.barcode)).filter(Boolean);
+  const byBarcode = await env.DB.prepare(`SELECT barcode, MIN(image_url) AS image FROM marketplace_catalog_products
+    WHERE marketplace = 'trendyol' AND barcode IN (SELECT value FROM json_each(?))
+    GROUP BY barcode HAVING COUNT(*) = 1`).bind(JSON.stringify(missingBarcodes)).all<{ barcode: string; image: string | null }>();
+  const alternateImages = new Map(byBarcode.results.map(row => [row.barcode, row.image]));
+  const now = new Date().toISOString();
+  const resolvedImage = `CASE WHEN marketplace_catalog_products.content_id = excluded.content_id
+          AND marketplace_catalog_products.product_main_id IS excluded.product_main_id
+          AND marketplace_catalog_products.image_url LIKE 'https://productimages.hepsiburada.net/%'
+          AND COALESCE(excluded.image_url, '') NOT LIKE 'https://productimages.hepsiburada.net/%'
+          THEN marketplace_catalog_products.image_url ELSE excluded.image_url END`;
+  const rows = listings.flatMap((listing) => {
+    const merchantSku = nonEmpty(pick(listing, "merchantSku", "MerchantSku"));
+    const hbSku = nonEmpty(pick(listing, "hepsiburadaSku", "HepsiburadaSku"));
+    const sku = merchantSku || hbSku;
+    if (!sku) return [];
+    const product = hbSku ? productByHbSku.get(hbSku.toLowerCase()) : undefined;
+    const images = pick(product ?? {}, "images", "Images");
+    // Uploaded filenames and shared storage paths can be reused by unrelated variants.
+    const catalogImages = (Array.isArray(images) ? images : [images]).map((entry) =>
+      typeof entry === "string" ? entry : nonEmpty(pick(asObject(entry), "url", "Url", "imageUrl", "ImageUrl")));
+    // Some original upload links now serve unrelated files, or expired galleries.
+    const cover = catalogImages[0];
+    const usableCover = cover && /^https:\/\//i.test(cover)
+      && !cover.startsWith("https://storage.googleapis.com/infoowl-")
+      && cover !== "https://adornist.sentos.com.tr/urunres/11-jpeg.jpeg"
+      && cover !== "https://adornist.sentos.com.tr/urunres/chatgpt-image-aug-20-2026-02-25-37-pm-png.png";
+    const image = orderImages.get(hbSku?.toUpperCase() ?? "")
+      ?? catalogImages.find(url => url?.startsWith("https://productimages.hepsiburada.net/"))
+      ?? (usableCover ? cover : null)
+      ?? alternateImages.get(str(product?.barcode))
+      ?? null;
+    const title = nonEmpty(pick(product ?? {}, "productName", "ProductName"))
+      || nonEmpty(pick(listing, "productName", "ProductName"))
+      || merchantSku
+      || hbSku
+      || "Hepsiburada ürünü";
+    const rawPrice = pick(listing, "price", "Price");
+    const price = typeof rawPrice === "object" ? pick(asObject(rawPrice), "amount", "Amount", "value", "Value") : rawPrice;
+    const stock = Number(pick(listing, "availableStock", "AvailableStock"));
+    const isSalable = pick(listing, "isSalable", "IsSalable") === true;
+    const contentId = str(pick(listing, "listingId", "ListingId")) || sku;
+    return [env.DB.prepare(`INSERT INTO marketplace_catalog_products
+      (id, marketplace, content_id, product_main_id, marketplace_sku, barcode, title, image_url, is_active, is_archived, quantity, sale_price_cents, updated_at, seller_stock_code)
+      VALUES (?, 'hepsiburada', ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+      ON CONFLICT(marketplace, marketplace_sku) DO UPDATE SET content_id = excluded.content_id,
+        product_main_id = excluded.product_main_id, barcode = excluded.barcode, title = excluded.title,
+        image_url = ${resolvedImage},
+        is_active = excluded.is_active, is_archived = 0,
+        quantity = excluded.quantity, sale_price_cents = excluded.sale_price_cents, updated_at = excluded.updated_at,
+        seller_stock_code = excluded.seller_stock_code
+      WHERE marketplace_catalog_products.content_id IS NOT excluded.content_id
+        OR marketplace_catalog_products.product_main_id IS NOT excluded.product_main_id
+        OR marketplace_catalog_products.barcode IS NOT excluded.barcode
+        OR marketplace_catalog_products.title IS NOT excluded.title
+        OR marketplace_catalog_products.image_url IS NOT (${resolvedImage})
+        OR marketplace_catalog_products.is_active IS NOT excluded.is_active
+        OR marketplace_catalog_products.is_archived != 0
+        OR marketplace_catalog_products.quantity IS NOT excluded.quantity
+        OR marketplace_catalog_products.sale_price_cents IS NOT excluded.sale_price_cents
+        OR marketplace_catalog_products.seller_stock_code IS NOT excluded.seller_stock_code`)
+      .bind(contentId, contentId,
+        nonEmpty(pick(listing, "productId", "ProductId")), sku,
+        nonEmpty(pick(product ?? {}, "barcode", "Barcode")), title, image, isSalable ? 1 : 0,
+        Number.isFinite(stock) ? stock : null, cents(price), now, merchantSku)];
+  });
+  if (rows.length === 0) throw new Error("Hepsiburada listelerinde ürün kodu bulunamadı; mevcut katalog korundu.");
+  for (let offset = 0; offset < rows.length; offset += 50) await env.DB.batch(rows.slice(offset, offset + 50));
+
+  const presentSkus = new Set(rows.length ? listings.map((listing) => nonEmpty(pick(listing, "merchantSku", "MerchantSku", "hepsiburadaSku", "HepsiburadaSku"))?.toLowerCase()).filter((sku): sku is string => Boolean(sku)) : []);
+  const oldRows = await env.DB.prepare("SELECT marketplace_sku FROM marketplace_catalog_products WHERE marketplace = 'hepsiburada'").all<{ marketplace_sku: string }>();
+  const removed = oldRows.results.filter((row) => !presentSkus.has(row.marketplace_sku.toLowerCase()));
+  for (let offset = 0; offset < removed.length; offset += 50) {
+    await env.DB.batch(removed.slice(offset, offset + 50).map((row) => env.DB.prepare("DELETE FROM marketplace_catalog_products WHERE marketplace = 'hepsiburada' AND marketplace_sku = ?").bind(row.marketplace_sku)));
   }
 }
 
@@ -437,9 +679,7 @@ async function syncTrendyolReturns(env: MarketplaceEnv) {
   for (let offset = 0; offset < statements.length; offset += 50) await env.DB.batch(statements.slice(offset, offset + 50));
 }
 
-async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada", line: ShipmentLine, activatedAt: string, productId: string | null) {
-  const id = await stableId(`${marketplace}:${line.packageId}:${line.lineId}`);
-  const now = new Date().toISOString();
+async function lineStatements(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada", line: ShipmentLine, activatedAt: string, productId: string | null, id: string, now: string) {
   const statements = [
     env.DB.prepare(`INSERT OR IGNORE INTO marketplace_shipment_lines
       (id, marketplace, package_id, line_id, order_number, marketplace_sku, quantity, product_id, status, updated_at,
@@ -449,14 +689,16 @@ async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsibu
       .bind(id, marketplace, line.packageId, line.lineId, line.orderNumber, line.sku, line.quantity, productId, now,
         line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl, line.barcode, line.productName, line.unitPriceCents,
         line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber, line.trendyolCargoTrackingNumber, line.trendyolCargoPayer),
-    env.DB.prepare(`UPDATE marketplace_shipment_lines SET product_id = COALESCE(product_id, ?), marketplace_sku = ?, updated_at = ?,
+    env.DB.prepare(`UPDATE marketplace_shipment_lines SET package_id = ?, product_id = COALESCE(product_id, ?), marketplace_sku = ?, updated_at = ?,
+      order_number = COALESCE(NULLIF(order_number, ''), ?),
       order_date = COALESCE(?, order_date), customer_name = COALESCE(?, customer_name), cargo_company = COALESCE(?, cargo_company),
       tracking_number = COALESCE(?, tracking_number), tracking_url = COALESCE(?, tracking_url), barcode = COALESCE(?, barcode),
       marketplace_product_name = COALESCE(?, marketplace_product_name), unit_price_cents = COALESCE(?, unit_price_cents),
       discount_cents = COALESCE(?, discount_cents), package_total_cents = COALESCE(?, package_total_cents),
       delivery_address = COALESCE(?, delivery_address), shipment_number = COALESCE(?, shipment_number),
       trendyol_cargo_tracking_number = COALESCE(?, trendyol_cargo_tracking_number), trendyol_cargo_payer = COALESCE(?, trendyol_cargo_payer)
-      WHERE id = ? AND (marketplace_sku != ? COLLATE NOCASE
+      WHERE id = ? AND (package_id IS NOT ? OR marketplace_sku != ? COLLATE NOCASE
+        OR (order_number = '' AND ? != '')
         OR (product_id IS NULL AND ? IS NOT NULL)
         OR (order_date IS NULL AND ? IS NOT NULL)
         OR (customer_name IS NULL AND ? IS NOT NULL)
@@ -472,10 +714,10 @@ async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsibu
         OR (shipment_number IS NULL AND ? IS NOT NULL)
         OR (trendyol_cargo_tracking_number IS NULL AND ? IS NOT NULL)
         OR (trendyol_cargo_payer IS NULL AND ? IS NOT NULL))`)
-      .bind(productId, line.sku, now, line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl,
+      .bind(line.packageId, productId, line.sku, now, line.orderNumber, line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl,
         line.barcode, line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber,
         line.trendyolCargoTrackingNumber, line.trendyolCargoPayer,
-        id, line.sku, productId, line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl, line.barcode,
+        id, line.packageId, line.sku, line.orderNumber, productId, line.orderDate, line.customerName, line.cargoCompany, line.trackingNumber, line.trackingUrl, line.barcode,
         line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber,
         line.trendyolCargoTrackingNumber, line.trendyolCargoPayer),
   ];
@@ -496,24 +738,69 @@ async function applyLine(env: MarketplaceEnv, marketplace: "trendyol" | "hepsibu
     statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, ?), updated_at = ? WHERE id = ? AND shipped_at IS NULL AND (status != 'cancelled' OR cancelled_at IS NULL)")
       .bind(line.occurredAt, now, id));
   }
-  await env.DB.batch(statements);
-  if (line.status !== "cancelled") return;
-  // Some cancellation feeds use a different package id; restore every matching shipped line once.
-  const shipped = await env.DB.prepare(`SELECT id, product_id, quantity FROM marketplace_shipment_lines
-    WHERE marketplace = ? AND line_id = ? AND order_number = ? AND shipped_at IS NOT NULL AND cancelled_at IS NULL AND stock_deducted = 1`)
-    .bind(marketplace, line.lineId, line.orderNumber).all<{ id: string; product_id: string | null; quantity: number }>();
-  const restore = [];
-  for (const item of shipped.results) {
-    if (!item.product_id) continue;
-    restore.push(
-      env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ? AND cancelled_at IS NULL")
-        .bind(line.occurredAt, now, item.id),
-      env.DB.prepare(`INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at)
-        SELECT ?, ?, 'in', ?, ?, ?, ?, ? WHERE changes() = 1`)
-        .bind(await stableId(`marketplace-cancelled:${item.id}`), item.product_id, item.quantity, line.occurredAt, `${marketplace} cancellation ${line.orderNumber}`, now, now),
-    );
+  return statements;
+}
+
+async function applyLines(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada", lines: ShipmentLine[], activatedAt: string, productBySku: Map<string, string>) {
+  if (lines.length === 0) return false;
+  const now = new Date().toISOString();
+  const existing = await env.DB.prepare(`SELECT id, line_id, order_number, shipped_at, cancelled_at
+    FROM marketplace_shipment_lines WHERE marketplace = ?
+    ORDER BY CASE WHEN shipped_at IS NULL AND cancelled_at IS NULL THEN 0 ELSE 1 END, updated_at DESC`)
+    .bind(marketplace).all<{ id: string; line_id: string; order_number: string; shipped_at: string | null; cancelled_at: string | null }>();
+  const ids = new Map<string, string>();
+  const lineKey = (line: Pick<ShipmentLine, "orderNumber" | "lineId">) => `${line.orderNumber}\u0000${line.lineId}`;
+  for (const row of existing.results) {
+    const key = lineKey({ orderNumber: row.order_number, lineId: row.line_id });
+    if (!ids.has(key)) ids.set(key, row.id);
   }
-  if (restore.length) await env.DB.batch(restore);
+
+  const allStatements: D1PreparedStatement[] = [];
+  const cancellationKeys = new Set<string>();
+  for (const line of lines) {
+    const key = lineKey(line);
+    let id = ids.get(key);
+    if (!id && marketplace === "hepsiburada" && line.orderNumber) {
+      id = ids.get(lineKey({ orderNumber: "", lineId: line.lineId }));
+      if (id) ids.set(key, id);
+    }
+    if (!id) {
+      id = await stableId(`${marketplace}:${line.packageId}:${line.lineId}`);
+      ids.set(key, id);
+    }
+    allStatements.push(...await lineStatements(env, marketplace, line, activatedAt, productBySku.get(line.sku.toLowerCase()) ?? null, id, now));
+    if (line.status === "cancelled") cancellationKeys.add(key);
+  }
+  // Chunk the D1 batches to keep each invocation below Cloudflare's subrequest ceiling.
+  let changed = false;
+  for (let offset = 0; offset < allStatements.length; offset += 100) {
+    const batch = await env.DB.batch(allStatements.slice(offset, offset + 100));
+    if (batch.some(result => result.meta.changes > 0)) changed = true;
+  }
+
+  if (cancellationKeys.size === 0) return changed;
+  const restore: D1PreparedStatement[] = [];
+  for (const key of cancellationKeys) {
+    const [orderNumber, lineId] = key.split("\u0000");
+    const shipped = await env.DB.prepare(`SELECT id, product_id, quantity FROM marketplace_shipment_lines
+      WHERE marketplace = ? AND line_id = ? AND order_number = ? AND shipped_at IS NOT NULL AND cancelled_at IS NULL AND stock_deducted = 1`)
+      .bind(marketplace, lineId, orderNumber).all<{ id: string; product_id: string | null; quantity: number }>();
+    for (const item of shipped.results) {
+      if (!item.product_id) continue;
+      restore.push(
+        env.DB.prepare("UPDATE marketplace_shipment_lines SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ? AND cancelled_at IS NULL")
+          .bind(lines.find((line) => line.status === "cancelled" && line.lineId === lineId && line.orderNumber === orderNumber)?.occurredAt ?? now, now, item.id),
+        env.DB.prepare(`INSERT OR IGNORE INTO stock_movements (id, product_id, type, quantity, occurred_at, note, created_at, updated_at)
+          SELECT ?, ?, 'in', ?, ?, ?, ?, ? WHERE changes() = 1`)
+          .bind(await stableId(`marketplace-cancelled:${item.id}`), item.product_id, item.quantity, now, `${marketplace} cancellation ${orderNumber}`, now, now),
+      );
+    }
+  }
+  for (let offset = 0; offset < restore.length; offset += 100) {
+    const batch = await env.DB.batch(restore.slice(offset, offset + 100));
+    if (batch.some(result => result.meta.changes > 0)) changed = true;
+  }
+  return changed;
 }
 
 function trendyolWebhookStatus(value: unknown): ShipmentLine["status"] | null {
@@ -555,28 +842,37 @@ export async function ingestTrendyolWebhook(env: MarketplaceEnv, payload: unknow
   const state = await env.DB.prepare("SELECT activated_at FROM marketplace_sync_state WHERE marketplace = 'trendyol'")
     .first<{ activated_at: string | null }>();
   const activatedAt = state?.activated_at || new Date(Date.now() - 5 * 60 * 1000).toISOString();
-  let processed = 0;
-  for (const item of packages) {
+  const lines = packages.flatMap(item => {
     const pack = asObject(item);
     const status = trendyolWebhookStatus(pack.shipmentPackageStatus ?? pack.status);
-    if (!status) continue;
-    const lines = trendyolLines({ content: [pack] }, status);
-    for (const line of lines) {
-      await applyLine(env, "trendyol", line, activatedAt, productBySku.get(line.sku.toLowerCase()) ?? null);
-      processed++;
-    }
-  }
-  return { received: packages.length, processed };
+    return status ? trendyolLines({ content: [pack] }, status) : [];
+  });
+  const changed = await applyLines(env, "trendyol", lines, activatedAt, productBySku);
+  return { received: packages.length, processed: lines.length, changed };
 }
 
-async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada") {
+async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada", force = false) {
   try {
+    const now = Date.now();
+    const poll = marketplace === "hepsiburada" ? await env.DB.prepare(
+      "SELECT fingerprint, checked_full_at, catalog_at FROM marketplace_poll WHERE marketplace = 'hepsiburada'"
+    ).first<{ fingerprint: string; checked_full_at: number; catalog_at: number }>() : null;
+    const catalogDue = force || !poll || now - poll.catalog_at >= 12 * 3600000;
+    const fingerprintOf = (lines: ShipmentLine[]) => stableId(JSON.stringify(lines
+      .filter(line => line.status === "new" || line.status === "processing")
+      .map(line => [line.lineId, line.orderNumber, line.packageId, line.sku, line.quantity, line.status, line.trackingNumber])
+      .sort()));
+    if (poll && !catalogDue && now - poll.checked_full_at < 30 * 60000) {
+      const open = await fetchHepsiburada(env, true);
+      if (await fingerprintOf(open.lines) === poll.fingerprint) return;
+    }
     await env.DB.prepare("INSERT OR IGNORE INTO marketplace_sync_state (marketplace, activated_at) VALUES (?, ?)")
       .bind(marketplace, new Date().toISOString()).run();
     const state = await env.DB.prepare("SELECT activated_at, last_sync_at FROM marketplace_sync_state WHERE marketplace = ?")
       .bind(marketplace).first<{ activated_at: string | null; last_sync_at: string | null }>();
     const activatedAt = state?.activated_at || new Date().toISOString();
-    const lines = marketplace === "trendyol" ? await fetchTrendyol(env, state?.last_sync_at ?? null) : await fetchHepsiburada(env);
+    const hepsi = marketplace === "hepsiburada" ? await fetchHepsiburada(env) : null;
+    const lines = hepsi?.lines ?? await fetchTrendyol(env, state?.last_sync_at ?? null);
     const mappingRows = await env.DB.prepare(`SELECT marketplace_sku, product_id FROM marketplace_product_mappings WHERE marketplace = ?
       UNION ALL
       SELECT c.marketplace_sku, m.product_id FROM marketplace_catalog_products c JOIN marketplace_product_mappings m
@@ -585,7 +881,14 @@ async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburad
         AND (SELECT COUNT(*) FROM marketplace_catalog_products c2 WHERE c2.marketplace = c.marketplace AND c2.seller_stock_code = c.seller_stock_code COLLATE NOCASE) = 1`)
       .bind(marketplace, marketplace).all<{ marketplace_sku: string; product_id: string }>();
     const productBySku = new Map(mappingRows.results.map((row) => [row.marketplace_sku.toLowerCase(), row.product_id]));
-    for (const line of lines) await applyLine(env, marketplace, line, activatedAt, productBySku.get(line.sku.toLowerCase()) ?? null);
+    const changed = await applyLines(env, marketplace, lines, activatedAt, productBySku);
+    const terminalChanged = hepsi && await updateHepsiPackageStatuses(env.DB, hepsi);
+    if (changed || terminalChanged) await announce(env, marketplace);
+    if (hepsi) {
+      if (catalogDue) await syncHepsiburadaCatalog(env, lines);
+      await env.DB.prepare("INSERT OR REPLACE INTO marketplace_poll (marketplace, fingerprint, checked_full_at, catalog_at) VALUES ('hepsiburada', ?, ?, ?)")
+        .bind(await fingerprintOf(lines), now, catalogDue ? now : poll.catalog_at).run();
+    }
     await env.DB.prepare("INSERT INTO marketplace_sync_state (marketplace, last_sync_at, last_error) VALUES (?, ?, NULL) ON CONFLICT(marketplace) DO UPDATE SET last_sync_at = excluded.last_sync_at, last_error = NULL")
       .bind(marketplace, new Date().toISOString()).run();
   } catch (error) {
@@ -597,7 +900,7 @@ async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburad
 }
 
 export async function syncMarketplaces(env: MarketplaceEnv, forceTrendyol = false) {
-  await runOne(env, "hepsiburada");
+  await runOne(env, "hepsiburada", forceTrendyol);
   const lastTrendyolSync = await env.DB.prepare("SELECT last_sync_at FROM marketplace_sync_state WHERE marketplace = 'trendyol'")
     .first<{ last_sync_at: string | null }>();
   const elapsed = lastTrendyolSync?.last_sync_at ? Date.now() - Date.parse(lastTrendyolSync.last_sync_at) : Number.POSITIVE_INFINITY;
@@ -613,7 +916,7 @@ export async function syncMarketplaces(env: MarketplaceEnv, forceTrendyol = fals
     }
   }
   try {
-    await syncTrendyolCatalog(env);
+    if (forceTrendyol || new Date().getUTCHours() % 12 < 6) await syncTrendyolCatalog(env);
     await syncTrendyolReturns(env);
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : "Trendyol katalog/iade senkronizasyonu başarısız.";
@@ -646,7 +949,13 @@ export async function getMarketplaceMappings(db: D1Database, marketplace: string
     db.prepare("SELECT id, sku, name, image_url AS imageUrl FROM products WHERE is_active = 1 ORDER BY name COLLATE NOCASE").all(),
     db.prepare("SELECT marketplace, last_sync_at, last_error FROM marketplace_sync_state ORDER BY marketplace").all(),
     db.prepare("SELECT c.*, m.product_id, p.sku AS product_sku, p.name AS product_name, p.image_url AS product_image_url FROM marketplace_catalog_products c LEFT JOIN marketplace_product_mappings m ON m.marketplace = c.marketplace AND m.marketplace_sku = c.marketplace_sku COLLATE NOCASE LEFT JOIN products p ON p.id = m.product_id WHERE c.marketplace = ? ORDER BY c.is_active DESC, c.title COLLATE NOCASE, c.marketplace_sku").bind(marketplace).all(),
-    db.prepare("SELECT COUNT(DISTINCT CASE WHEN is_archived = 0 THEN content_id END) AS total, COUNT(DISTINCT CASE WHEN is_active = 1 THEN content_id END) AS active FROM marketplace_catalog_products WHERE marketplace = ?").bind(marketplace).first<{ total: number; active: number }>(),
+    db.prepare(`SELECT COUNT(DISTINCT CASE WHEN is_archived = 0 THEN content_id END) AS total,
+      COUNT(DISTINCT CASE WHEN is_active = 1 THEN content_id END) AS active,
+      (SELECT COUNT(DISTINCT package_id) FROM marketplace_shipment_lines
+       WHERE marketplace = ?1 AND status IN ('open', 'new', 'processing')
+         AND shipped_at IS NULL AND cancelled_at IS NULL) AS activePackages
+      FROM marketplace_catalog_products WHERE marketplace = ?1`)
+      .bind(marketplace).first<{ total: number; active: number; activePackages: number }>(),
     db.prepare("SELECT r.*, m.product_id, p.sku AS product_sku, p.name AS erp_product_name, p.image_url AS product_image_url FROM marketplace_returns r LEFT JOIN marketplace_product_mappings m ON m.marketplace = r.marketplace AND m.marketplace_sku = r.marketplace_sku COLLATE NOCASE LEFT JOIN products p ON p.id = m.product_id WHERE r.marketplace = ? ORDER BY COALESCE(r.claim_date, r.order_date) DESC LIMIT 1000").bind(marketplace).all(),
   ]);
   const [unmatched, orders] = await Promise.all([
@@ -682,7 +991,9 @@ export async function saveMarketplaceMapping(db: D1Database, marketplace: string
   if (activation?.activated_at) {
     const shippedLines = await db.prepare(`SELECT id, order_number, quantity, shipped_at FROM marketplace_shipment_lines
       WHERE marketplace = ? AND (marketplace_sku = ? COLLATE NOCASE OR barcode = ? COLLATE NOCASE) AND status IN ('shipped', 'delivered')
-        AND shipped_at >= ? AND cancelled_at IS NULL AND stock_deducted = 0`)
+        AND julianday(CASE WHEN marketplace = 'hepsiburada' AND length(shipped_at) = 19
+          THEN shipped_at || '+03:00' ELSE shipped_at END) >= julianday(?)
+        AND cancelled_at IS NULL AND stock_deducted = 0`)
       .bind(marketplace, marketplaceSku.trim(), marketplaceSku.trim(), activation.activated_at)
       .all<{ id: string; order_number: string; quantity: number; shipped_at: string }>();
     for (const line of shippedLines.results) {

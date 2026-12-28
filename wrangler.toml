@@ -7,6 +7,14 @@ preview_urls = false
 [triggers]
 crons = ["*/5 * * * *"]
 
+[[durable_objects.bindings]]
+name = "ORDER_ROOM"
+class_name = "OrderRoom"
+
+[[migrations]]
+tag = "order-room-v1"
+new_sqlite_classes = ["OrderRoom"]
+
 [vars]
 ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000,https://samas-erp.vercel.app"
 TRENDYOL_COMMON_LABEL_ENABLED = "true"
@@ -19,4 +27,4 @@ migrations_dir = "db/migrations"
 remote = true
 
 [secrets]
-required = ["SESSION_SECRET", "TRENDYOL_SELLER_ID", "TRENDYOL_API_KEY", "TRENDYOL_API_SECRET", "TRENDYOL_TOKEN"]
+required = ["SESSION_SECRET", "TRENDYOL_SELLER_ID", "TRENDYOL_API_KEY", "TRENDYOL_API_SECRET", "TRENDYOL_TOKEN", "HEPSIBURADA_MERCHANT_ID", "HEPSIBURADA_USERNAME", "HEPSIBURADA_PASSWORD"]
