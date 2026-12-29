@@ -633,7 +633,7 @@ export function LoonaApp() {
         siparisNo: typeof prefill.siparisNo === "string" ? prefill.siparisNo : "",
         siparisTarihi: typeof prefill.siparisTarihi === "string" ? prefill.siparisTarihi : "",
         gonderimTarihi: typeof prefill.gonderimTarihi === "string" ? prefill.gonderimTarihi : "",
-        platform: prefill.platform === "Hepsiburada" ? "Hepsiburada" : "Trendyol",
+        platform: prefill.platform === "Shopify" ? "Shopify" : prefill.platform === "Hepsiburada" ? "Hepsiburada" : "Trendyol",
         seriNo: "",
       });
       setPage("create");

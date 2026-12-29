@@ -453,7 +453,7 @@ export default function ProductCatalog() {
     movements: ["ENVANTER", "Stok hareketleri", ""],
     stock: ["ENVANTER", "Stok durumu", ""],
     reports: ["ANALİZ", "Raporlar", "Ürün kataloğundaki mevcut verilerin özeti."],
-    marketplaces: ["PAZARYERLERİ", "Sipariş eşleştirme", "Trendyol ve Hepsiburada siparişlerini stok hareketlerine bağla."],
+    marketplaces: ["PAZARYERLERİ", "Sipariş eşleştirme", "Trendyol, Hepsiburada ve Shopify siparişlerini stok hareketlerine bağla."],
     loona: ["LOONA", "Loona", ""],
   } as const;
 

@@ -1,0 +1,6 @@
+.env*
+.dev.vars*
+.wrangler/
+*.tsbuildinfo
+.cloudflare-session.env
+.vercel-setup.env
