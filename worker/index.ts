@@ -284,6 +284,37 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
     return json({ deleted: true }, 200, origin);
   }
 
+  if (url.pathname === "/api/marketplaces/overview" && method === "GET") {
+    const [states, packages, shopify, ikas] = await env.DB.batch([
+      env.DB.prepare("SELECT marketplace,last_sync_at,last_error FROM marketplace_sync_state"),
+      env.DB.prepare(`SELECT marketplace, MIN(order_date) AS date,
+        MAX(status IN ('open','new','processing') AND shipped_at IS NULL AND cancelled_at IS NULL) AS active
+        FROM marketplace_shipment_lines GROUP BY marketplace,package_id`),
+      env.DB.prepare(`SELECT 'shopify' AS marketplace, o.snapshot->>'$.lines[0].order_date' AS date,
+        COUNT(DISTINCT CASE WHEN l.value->>'status' IN ('new','preparing') OR
+          (l.value->>'status'='processing' AND d.id IS NULL AND julianday(l.value->>'prepared_at') >= julianday(s.activated_at))
+          THEN l.value->>'package_id' END) AS active
+        FROM shopify_orders o JOIN json_each(o.snapshot,'$.lines') l
+        LEFT JOIN marketplace_sync_state s ON s.marketplace='shopify'
+        LEFT JOIN shopify_dispatch d ON d.id=l.value->>'id' AND d.reversed_at IS NULL GROUP BY o.id`),
+      env.DB.prepare(`SELECT 'ikas' AS marketplace, o.snapshot->>'$.lines[0].order_date' AS date,
+        MAX(l.value->>'status' IN ('new','preparing') AND l.value->>'payment_status'='PAID'
+          AND julianday(l.value->>'order_date') >= julianday('2026-12-30T00:00:00+03:00')
+          AND d.id IS NULL) AS active
+        FROM ikas_orders o JOIN json_each(o.snapshot,'$.lines') l
+        LEFT JOIN ikas_dispatch d ON d.id=l.value->>'id' AND d.reversed_at IS NULL GROUP BY o.id`)
+    ]);
+    const rows = [...packages.results, ...shopify.results, ...ikas.results] as { marketplace:string; date:string | null; active:number }[];
+    const dates: Record<string, (string | null)[]> = {};
+    const active: Record<string, number> = {};
+    for (const name of ["trendyol","hepsiburada","shopify","ikas"]) {
+      const orders = rows.filter(row => row.marketplace === name);
+      dates[name] = orders.map(row => row.date);
+      active[name] = orders.reduce((sum, row) => sum + Number(row.active), 0);
+    }
+    return json({dates, active, sync:states.results},200,origin);
+  }
+
   if (url.pathname === "/api/marketplaces/sync" && method === "GET") {
     const state = await env.DB.prepare("SELECT marketplace, last_sync_at, last_error FROM marketplace_sync_state").all();
     return json(state.results, 200, origin);

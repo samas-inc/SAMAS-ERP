@@ -1511,3 +1511,5 @@ h1, h2 { font-family: var(--font-heading); }
   .marketplace-summary-periods :is(button,select) { flex:1 auto; padding:0 3px; font-size:10px; }
   .marketplace-totals { gap:5px; }
 }
+
+.overview-marketplaces { margin-top: 20px; min-width: 0; gap: 10px; }

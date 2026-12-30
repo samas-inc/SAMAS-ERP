@@ -40,7 +40,7 @@ import { useInventory } from "@/features/inventory/use-inventory-storage";
 import { useCurrentPage } from "@/features/inventory/use-current-page";
 import { BulkMovementLine, ProductDraft, StockMovement } from "@/features/inventory/types";
 import { LoonaApp } from "@/features/loona/loona-app";
-import { MarketplaceMappingPage } from "@/features/inventory/marketplace-mapping-page";
+import { MarketplaceMappingPage, MarketplaceOverview, type Marketplace } from "@/features/inventory/marketplace-mapping-page";
 
 function normalizeBarcodeScan(value: string) {
   return value.trim().replace(/^\*|\*$/g, "").toUpperCase().replace(/^(IN|OUT)\*/, "$1-");
@@ -82,6 +82,7 @@ function ProductThumbnail({ imageUrl, className }: { imageUrl: string | null; cl
 }
 
 export default function ProductCatalog() {
+  const [selectedStore, setSelectedStore] = useState<Marketplace>("trendyol");
   const [currentPage, setCurrentPage] = useCurrentPage();
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
@@ -834,7 +835,7 @@ export default function ProductCatalog() {
           </div>
 
           {currentPage === "loona" && <LoonaApp />}
-          {currentPage === "marketplaces" && <MarketplaceMappingPage />}
+          {currentPage === "marketplaces" && <MarketplaceMappingPage initial={selectedStore} />}
 
           {currentPage === "overview" && <>
             <section className="summary-grid overview-summary-grid" aria-label="Envanter özeti">
@@ -844,6 +845,7 @@ export default function ProductCatalog() {
               <article className="summary-card"><span className="summary-icon green"><ArrowUpRight size={18} /></span><span>Satış fiyatı tanımlı</span><strong>{isLoading ? "—" : configuredPrices.length}</strong><small>Fiyatı girilmiş ürün</small></article>
               <article className="summary-card"><span className="summary-icon amber"><ChartNoAxesCombined size={18} /></span><span>Birim fiyat toplamı</span><strong>{isLoading ? "—" : formatCurrency(catalogValue)}</strong><small>Adetlerle çarpılmamış katalog tutarı</small></article>
             </section>
+            <MarketplaceOverview onSelect={name => { setSelectedStore(name); setCurrentPage("marketplaces"); }} />
           </>}
 
           {currentPage === "categories" && <>

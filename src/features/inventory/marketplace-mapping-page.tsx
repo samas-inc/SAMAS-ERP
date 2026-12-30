@@ -8,7 +8,7 @@ import { formatCurrency, Product } from "@/lib/products";
 import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
 import { LOONA_MARKETPLACE_PREFILL_KEY } from "@/features/loona/marketplace-prefill";
 
-type Marketplace = "trendyol" | "hepsiburada" | "shopify" | "ikas";
+export type Marketplace = "trendyol" | "hepsiburada" | "shopify" | "ikas";
 type SummaryPeriod = "daily" | "weekly" | "monthly" | "yearly" | "all";
 type OrderStatus = "incoming" | "all" | "active" | "archived" | "unpaid" | "awaiting" | "resends" | "historical" | "new" | "processing" | "shipped" | "delivered" | "undelivered" | "cancelled" | "returned" | "refund" | "preparing" | "waiting";
 type Mapping = { id: string; marketplace: string; marketplace_sku: string; product_sku: string; product_name: string; product_image_url: string | null };
@@ -190,26 +190,165 @@ function formatCustomerName(value: string) {
   return value.trim().toLocaleLowerCase("tr-TR").replace(/(^|[\s\-’'])(\p{L})/gu, (_match, separator: string, letter: string) => `${separator}${letter.toLocaleUpperCase("tr-TR")}`);
 }
 
-export function MarketplaceMappingPage() {
-  const [marketplace, setMarketplace] = useState<Marketplace>("trendyol");
+type OverviewData = {
+  dates: Record<Marketplace, (string | null)[]>;
+  active: Partial<Record<Marketplace, number>>;
+  sync: Snapshot["sync"];
+};
+
+function MarketplaceSummary({dates, active: activeCounts, sync: states, marketplace, onSelect, actions, children}: OverviewData & {
+  marketplace?: Marketplace;
+  onSelect: (name: Marketplace) => void;
+  actions?: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  const activeTotal = marketplaces.every(name => activeCounts[name] !== undefined)
+    ? marketplaces.reduce((sum, name) => sum + (activeCounts[name] ?? 0), 0) : undefined;
+  const [summaryPeriod, setSummaryPeriod] = useState<SummaryPeriod>("daily");
+  const [summaryYear, setSummaryYear] = useState(new Date().getFullYear());
+
+  const summaryYears = [...new Set(Object.values(dates).flatMap((orders) => orders.map((date) => date ? new Date(date).getFullYear() : null).filter((year): year is number => year !== null && Number.isFinite(year))))].sort((a, b) => b - a);
+  if (!summaryYears.includes(new Date().getFullYear())) summaryYears.unshift(new Date().getFullYear());
+  const filteredMarketplaceOrderCounts = (Object.keys(dates) as Marketplace[]).reduce((counts, name) => {
+    counts[name] = dates[name].filter(date => isInSummaryPeriod(date, summaryPeriod, summaryYear)).length;
+    return counts;
+  }, { trendyol: 0, hepsiburada: 0, shopify: 0, ikas: 0 } as Record<Marketplace, number>);
+
+
+  return <>
+      <section className="marketplace-overview-panel" aria-label="Pazaryeri sipariş özeti">
+
+        <div className="marketplace-summary-bar">
+          <div className="marketplace-totals"><ShoppingBag size={16} /> Toplam sipariş <strong>{marketplaces.reduce((sum, name) => sum + filteredMarketplaceOrderCounts[name], 0)}</strong>
+            <ActivePackages count={activeTotal} />
+          </div>
+        <div className="marketplace-summary-periods" role="group" aria-label="Sipariş özeti tarih filtresi">
+          {([{ id: "daily", label: "Günlük" }, { id: "weekly", label: "Haftalık" }, { id: "monthly", label: "Aylık" }, { id: "yearly", label: "Yıllık" }, { id: "all", label: "Tüm zamanlar" }] as { id: SummaryPeriod; label: string }[]).map((period) => <button key={period.id} className={summaryPeriod === period.id ? "active" : ""} onClick={() => setSummaryPeriod(period.id)} aria-pressed={summaryPeriod === period.id}>{period.label}</button>)}
+          {summaryPeriod === "yearly" && <select aria-label="Yıl seç" value={summaryYear} onChange={(event) => setSummaryYear(Number(event.target.value))}>{summaryYears.map((year) => <option key={year} value={year}>{year}</option>)}</select>}
+        </div>
+          {actions}
+        </div>
+      </section>
+      <section className="catalog-panel marketplace-store-panel">
+        <nav className="marketplace-store-tabs" aria-label="Pazaryeri seçimi">
+          {marketplaces.map((name) => {
+            const sync = states.find((item) => item.marketplace === name);
+            return (
+              <button key={name} data-market={name} className={marketplace === name ? "active" : ""} onClick={() => {
+                onSelect(name);
+              }} aria-pressed={marketplace === name}>
+                <span className="marketplace-store-logo"><Image unoptimized className="marketplace-brand" src={`/platform-logos/${name}.svg?v=2`} alt={platformName(name)} width={112} height={27} /></span>
+                <strong>{filteredMarketplaceOrderCounts[name]}</strong>
+                <small className={sync?.last_error ? "error" : sync?.last_sync_at ? "ok" : ""}>{sync?.last_error ? "Bağlantı sorunu" : sync?.last_sync_at ? "Bağlı" : "Bekliyor"}</small>
+                <span className="store-active" title={name === "ikas" ? "30 Aralık 2026 ve sonrasındaki yeni siparişler" : "Tüm tarihlerde kargoya verilmeyi bekleyenler"}>Aktif <b>{activeCounts[name] ?? "—"}</b></span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {children}
+      </section>
+  </>;
+}
+
+function useOrderUpdates(load: (name: Marketplace) => Promise<unknown>, setError: (message: string) => void, setConnected?: (value: boolean) => void) {
+  useEffect(() => {
+    let stopped = false;
+    let socket: WebSocket | undefined;
+    let reconnect = 0;
+    let delay = 2000;
+    const pending = new Map<Marketplace, number>();
+    function refresh(name: Marketplace) {
+      if (!setConnected) name = "trendyol"; // Coalesce dashboard notifications into one summary request.
+      if (stopped || pending.has(name)) return;
+      pending.set(name, window.setTimeout(() => {
+        pending.delete(name);
+        void load(name).catch(() => {
+          if (!stopped) setError("Siparişler yenilenemedi. Bağlantınızı kontrol edin.");
+        });
+      }, 500));
+    }
+    function retry() {
+      if (stopped) return;
+      setConnected?.(false);
+      reconnect = window.setTimeout(connect, delay);
+      delay = Math.min(delay * 2, 60000);
+    }
+    async function connect() {
+      try {
+        const response = await fetch("/api/order-stream", { method: "POST", cache: "no-store" });
+        if (response.status === 401) return;
+        if (!response.ok) return retry();
+        const { ticket } = await response.json();
+        if (stopped) return;
+        socket = new WebSocket("wss://samas-erp-api.incsamas.workers.dev/api/order-stream", ticket);
+        socket.onopen = () => {
+          if (stopped) return;
+          setConnected?.(true);
+          if (delay > 2000) marketplaces.forEach(refresh);
+          delay = 2000;
+        };
+        socket.onmessage = ({ data }) => {
+          if (data === "trendyol" || data === "hepsiburada" || data === "shopify" || data === "ikas") refresh(data);
+        };
+        socket.onclose = retry;
+      } catch { retry(); }
+    }
+    void connect();
+    return () => {
+      stopped = true;
+      window.clearTimeout(reconnect);
+      pending.forEach(timer => window.clearTimeout(timer));
+      socket?.close();
+    };
+  }, [load, setError, setConnected]);
+}
+
+export function MarketplaceOverview({onSelect}: {onSelect: (name: Marketplace) => void}) {
+  const [overview, setOverview] = useState<OverviewData>();
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const refresh = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const response = await fetch("/api/marketplaces/overview", {cache: "no-store", signal: controller.signal});
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (!controller.signal.aborted) { setOverview(result); setError(""); }
+    } catch {
+      if (!controller.signal.aborted) setError("Pazaryeri özeti alınamadı.");
+    }
+  }, []);
+  useOrderUpdates(refresh, setError);
+  useEffect(() => {
+    void refresh();
+    return () => request.current?.abort();
+  }, [refresh]);
+  return <section className="marketplace-page overview-marketplaces" aria-label="Pazaryerleri">
+    {overview ? <MarketplaceSummary {...overview} onSelect={onSelect} /> :
+      <p role="status">{error || "Pazaryeri özeti yükleniyor…"}</p>}
+  </section>;
+}
+
+export function MarketplaceMappingPage({initial = "trendyol"}: {initial?: Marketplace}) {
+  const [marketplace, setMarketplace] = useState<Marketplace>(initial);
   const [payment, setPayment] = useState("");
   const statusTabs = marketplaceStatusTabs[marketplace];
-  const [status, setStatus] = useState<OrderStatus>("new");
+  const [status, setStatus] = useState<OrderStatus>(initial === "hepsiburada" ? "processing" : initial === "trendyol" ? "new" : "incoming");
   const [data, setData] = useState<Snapshot>(empty);
-  const [ordersByMarketplace, setOrdersByMarketplace] = useState<Record<Marketplace, OrderLine[]>>({ trendyol: [], hepsiburada: [], shopify: [], ikas: [] });
+  const [ordersByMarketplace, setOrdersByMarketplace] = useState<OverviewData["dates"]>({ trendyol: [], hepsiburada: [], shopify: [], ikas: [] });
   const [activeCounts, setActiveCounts] = useState<Partial<Record<Marketplace, number>>>({});
   const rememberOrders = useCallback((name: Marketplace, result: Snapshot) => {
-    setOrdersByMarketplace(current => ({ ...current, [name]: result.orders }));
+    const dates = new Map(result.orders.map(o => [o.order_id || o.package_id || o.id, o.order_date]));
+    setOrdersByMarketplace(current => ({ ...current, [name]: [...dates.values()] }));
     const active = name === "ikas"
       ? packageCount(result.orders.filter(order => matchesTab(order, "incoming")))
       : result.catalogSummary.activePackages ?? packageCount(result.orders.filter(order =>
       !order.shipped_at && !order.cancelled_at && ["new", "processing"].includes(normalizedStatus(order.status))));
     setActiveCounts(current => ({ ...current, [name]: active }));
   }, []);
-  const activeTotal = marketplaces.every(name => activeCounts[name] !== undefined)
-    ? marketplaces.reduce((sum, name) => sum + (activeCounts[name] ?? 0), 0) : undefined;
-  const [summaryPeriod, setSummaryPeriod] = useState<SummaryPeriod>("daily");
-  const [summaryYear, setSummaryYear] = useState(new Date().getFullYear());
   const [activeOrder, setActiveOrder] = useState<OrderLine | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [syncingAll, setSyncingAll] = useState(false);
@@ -319,65 +458,14 @@ export function MarketplaceMappingPage() {
     return result;
   }, [rememberOrders]);
 
+  useOrderUpdates(load, setError, setConnected);
   useEffect(() => {
     let stopped = false;
-    let socket: WebSocket | undefined;
-    let reconnect = 0;
-    let delay = 2000;
-    const pending = new Map<Marketplace, number>();
-    function refresh(name: Marketplace) {
-      if (stopped || pending.has(name)) return;
-      pending.set(name, window.setTimeout(() => {
-        pending.delete(name);
-        void load(name).catch(() => {
-          if (!stopped) setError("Siparişler yenilenemedi. Bağlantınızı kontrol edin.");
-        });
-      }, 500));
+    for (const name of marketplaces) {
+      if (name !== currentPlatform.current) void load(name).catch(() => { if (!stopped) setError(platformName(name) + " özeti alınamadı."); });
     }
-    function retry() {
-      if (stopped) return;
-      setConnected(false);
-      reconnect = window.setTimeout(connect, delay);
-      delay = Math.min(delay * 2, 60000);
-    }
-    async function connect() {
-      try {
-        const response = await fetch("/api/order-stream", { method: "POST", cache: "no-store" });
-        if (response.status === 401) return;
-        if (!response.ok) return retry();
-        const { ticket } = await response.json();
-        if (stopped) return;
-        socket = new WebSocket("wss://samas-erp-api.incsamas.workers.dev/api/order-stream", ticket);
-        socket.onopen = () => {
-          if (stopped) return;
-          setConnected(true);
-          if (delay > 2000) marketplaces.forEach(refresh);
-          delay = 2000;
-        };
-        socket.onmessage = ({ data }) => {
-          if (data === "trendyol" || data === "hepsiburada" || data === "shopify" || data === "ikas") refresh(data);
-        };
-        socket.onclose = retry;
-      } catch { retry(); }
-    }
-    void connect();
-    void load("ikas").catch(() => { if (!stopped) setError("ikas özeti alınamadı."); });
-    void load("shopify").catch(() => { if (!stopped) setError("Shopify özeti alınamadı."); });
-    void load("hepsiburada").catch(() => { if (!stopped) setError("Hepsiburada özeti alınamadı."); });
-    return () => {
-      stopped = true;
-      window.clearTimeout(reconnect);
-      pending.forEach(timer => window.clearTimeout(timer));
-      socket?.close();
-    };
+    return () => { stopped = true; };
   }, [load]);
-
-  const summaryYears = [...new Set(Object.values(ordersByMarketplace).flatMap((orders) => orders.map((order) => order.order_date ? new Date(order.order_date).getFullYear() : null).filter((year): year is number => year !== null && Number.isFinite(year))))].sort((a, b) => b - a);
-  if (!summaryYears.includes(new Date().getFullYear())) summaryYears.unshift(new Date().getFullYear());
-  const filteredMarketplaceOrderCounts = (Object.keys(ordersByMarketplace) as Marketplace[]).reduce((counts, name) => {
-    counts[name] = packageCount(ordersByMarketplace[name].filter((order) => isInSummaryPeriod(order.order_date, summaryPeriod, summaryYear)));
-    return counts;
-  }, { trendyol: 0, hepsiburada: 0, shopify: 0, ikas: 0 } as Record<Marketplace, number>);
 
   useEffect(() => {
     currentPlatform.current = marketplace;
@@ -574,42 +662,19 @@ export function MarketplaceMappingPage() {
 
   return (
     <div className="marketplace-page">
-      <section className="marketplace-overview-panel" aria-label="Pazaryeri sipariş özeti">
-
-        <div className="marketplace-summary-bar">
-          <div className="marketplace-totals"><ShoppingBag size={16} /> Toplam sipariş <strong>{marketplaces.reduce((sum, name) => sum + filteredMarketplaceOrderCounts[name], 0)}</strong>
-            <ActivePackages count={activeTotal} />
-          </div>
-        <div className="marketplace-summary-periods" role="group" aria-label="Sipariş özeti tarih filtresi">
-          {([{ id: "daily", label: "Günlük" }, { id: "weekly", label: "Haftalık" }, { id: "monthly", label: "Aylık" }, { id: "yearly", label: "Yıllık" }, { id: "all", label: "Tüm zamanlar" }] as { id: SummaryPeriod; label: string }[]).map((period) => <button key={period.id} className={summaryPeriod === period.id ? "active" : ""} onClick={() => setSummaryPeriod(period.id)} aria-pressed={summaryPeriod === period.id}>{period.label}</button>)}
-          {summaryPeriod === "yearly" && <select aria-label="Yıl seç" value={summaryYear} onChange={(event) => setSummaryYear(Number(event.target.value))}>{summaryYears.map((year) => <option key={year} value={year}>{year}</option>)}</select>}
-        </div>
-            <button className="primary-button" disabled={busy || cooldown} onClick={() => void syncAll()} title="Bağlı mağazaların siparişlerini katalogları indirmeden kontrol et">
-              <RefreshCw size={15} /> {syncingAll ? "Eşitleniyor…" : "Tümünü eşitle"}
-            </button>
-            {cooldown && !syncingAll && <small>Toplu kontrol 5 dakikada bir yapılabilir.</small>}
-        </div>
-      </section>
-      <section className="catalog-panel marketplace-store-panel">
-        <nav className="marketplace-store-tabs" aria-label="Pazaryeri seçimi">
-          {marketplaces.map((name) => {
-            const sync = data.sync.find((item) => item.marketplace === name);
-            return (
-              <button key={name} data-market={name} className={marketplace === name ? "active" : ""} onClick={() => {
+      <MarketplaceSummary dates={ordersByMarketplace} active={activeCounts} sync={data.sync} marketplace={marketplace}
+        onSelect={name => {
                 if (name === marketplace) return;
                 setMarketplace(name);
                 setData({ ...empty, marketplace: name, sync: data.sync });
                 setPayment("");
                 setStatus(name === "hepsiburada" ? "processing" : name === "trendyol" ? "new" : "incoming");
-              }} aria-pressed={marketplace === name}>
-                <span className="marketplace-store-logo"><Image unoptimized className="marketplace-brand" src={`/platform-logos/${name}.svg?v=2`} alt={platformName(name)} width={112} height={27} /></span>
-                <strong>{filteredMarketplaceOrderCounts[name]}</strong>
-                <small className={sync?.last_error ? "error" : sync?.last_sync_at ? "ok" : ""}>{sync?.last_error ? "Bağlantı sorunu" : sync?.last_sync_at ? "Bağlı" : "Bekliyor"}</small>
-                <span className="store-active" title={name === "ikas" ? "30 Aralık 2026 ve sonrasındaki yeni siparişler" : "Tüm tarihlerde kargoya verilmeyi bekleyenler"}>Aktif <b>{activeCounts[name] ?? "—"}</b></span>
-              </button>
-            );
-          })}
-        </nav>
+        }} actions={<>
+            <button className="primary-button" disabled={busy || cooldown} onClick={() => void syncAll()} title="Bağlı mağazaların siparişlerini katalogları indirmeden kontrol et">
+              <RefreshCw size={15} /> {syncingAll ? "Eşitleniyor…" : "Tümünü eşitle"}
+            </button>
+            {cooldown && !syncingAll && <small>Toplu kontrol 5 dakikada bir yapılabilir.</small>}
+        </>}>
         <div className="marketplace-heading">
           <div>
             <h2><Unplug size={17} /> {platformName(marketplace)} siparişleri</h2>
@@ -625,7 +690,7 @@ export function MarketplaceMappingPage() {
 
           </div>
         </div>
-      </section>
+      </MarketplaceSummary>
 
       <section className="catalog-panel">
         <div key={marketplace} className="marketplace-status-tabs" role="group" aria-label={`${platformName(marketplace)} sipariş durumu`}>
