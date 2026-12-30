@@ -22,7 +22,7 @@ type ShipmentLine = {
   orderNumber: string;
   sku: string;
   quantity: number;
-  status: "new" | "processing" | "shipped" | "delivered" | "cancelled";
+  status: "awaiting" | "new" | "processing" | "shipped" | "delivered" | "cancelled";
   occurredAt: string;
   orderDate: string | null;
   customerName: string | null;
@@ -150,8 +150,8 @@ async function fetchTrendyol(env: MarketplaceEnv, previousSync: string | null): 
   const authorization = `Basic ${credentials}`;
   const output: ShipmentLine[] = [];
   const statuses = [
-    { api: "Awaiting", local: "new" },
-    { api: "Verified", local: "new" },
+    { api: "Awaiting", local: "awaiting" },
+    { api: "Verified", local: "awaiting" },
     { api: "Created", local: "new" },
     { api: "Picking", local: "processing" },
     { api: "Invoiced", local: "processing" },
@@ -742,7 +742,7 @@ async function lineStatements(env: MarketplaceEnv, marketplace: "trendyol" | "he
         line.productName, line.unitPriceCents, line.discountCents, line.packageTotalCents, line.deliveryAddress, line.shipmentNumber,
         line.trendyolCargoTrackingNumber, line.trendyolCargoPayer),
   ];
-  if (line.status === "new" || line.status === "processing") {
+  if (line.status === "new" || line.status === "processing" || line.status === "awaiting") {
     statements.push(env.DB.prepare("UPDATE marketplace_shipment_lines SET status = ?, updated_at = ? WHERE id = ? AND shipped_at IS NULL AND cancelled_at IS NULL AND status IS NOT ?")
       .bind(line.status, now, id, line.status));
   } else if (line.status === "shipped" || line.status === "delivered") {
@@ -826,7 +826,8 @@ async function applyLines(env: MarketplaceEnv, marketplace: "trendyol" | "hepsib
 
 function trendyolWebhookStatus(value: unknown): ShipmentLine["status"] | null {
   const status = str(value).replace(/[_\s-]/g, "").toLowerCase();
-  if (["created", "verified", "awaiting"].includes(status)) return "new";
+  if (["verified", "awaiting"].includes(status)) return "awaiting";
+  if (status === "created") return "new";
   if (["picking", "invoiced", "unpacked"].includes(status)) return "processing";
   if (["shipped", "atcollectionpoint", "undelivered"].includes(status)) return "shipped";
   if (status === "delivered") return "delivered";

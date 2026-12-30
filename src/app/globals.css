@@ -202,7 +202,12 @@ h1, h2 { font-family: var(--font-heading); }
 .marketplace-heading p { margin: 0; color: #9299ad; font-size: 11px; }
 .marketplace-connection-error { display: block; margin-top: 7px; font-size: 11px; }
 .marketplace-status-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 16px; border-bottom: 1px solid rgb(255 255 255 / 7%); }
-.marketplace-status-tabs button { display: flex; flex: 0 1 auto; align-items: center; gap: 8px; padding: 8px 11px; color: #a4abc0; background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer; font-size: 11px; }
+.marketplace-status-tabs.marketplace-extra { padding-block: 4px; }
+.marketplace-payment { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.marketplace-payment select { margin-left: 6px; background: #191a29; color: #e8e0ff; padding: 7px; border: 1px solid #39394c; border-radius: 8px; }
+.marketplace-status-tabs a { text-decoration: none; }
+.marketplace-status-tabs a:hover { color: white; }
+.marketplace-status-tabs a, .marketplace-status-tabs button { display: flex; flex: 0 1 auto; align-items: center; gap: 8px; padding: 8px 11px; color: #a4abc0; background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer; font-size: 11px; }
 .marketplace-status-tabs button.active { color: #e8e0ff; background: rgb(145 119 255 / 12%); border-color: rgb(165 142 255 / 20%); }
 .marketplace-status-tabs button span { min-width: 20px; padding: 2px 5px; color: #c2b5ff; background: rgb(145 119 255 / 14%); border-radius: 999px; text-align: center; font-size: 10px; }
 .marketplace-data-window { margin: 0; padding: 0 18px 10px; color: #8f96aa; font-size: 10px; }

@@ -629,11 +629,13 @@ export function LoonaApp() {
       setDraft({
         ...blankDraft(),
         adSoyad: typeof prefill.adSoyad === "string" ? prefill.adSoyad : "",
+        telefon: typeof prefill.telefon === "string" ? prefill.telefon : "",
+        email: typeof prefill.email === "string" ? prefill.email : "",
         adres: typeof prefill.adres === "string" ? prefill.adres : "",
         siparisNo: typeof prefill.siparisNo === "string" ? prefill.siparisNo : "",
         siparisTarihi: typeof prefill.siparisTarihi === "string" ? prefill.siparisTarihi : "",
         gonderimTarihi: typeof prefill.gonderimTarihi === "string" ? prefill.gonderimTarihi : "",
-        platform: prefill.platform === "Shopify" ? "Shopify" : prefill.platform === "Hepsiburada" ? "Hepsiburada" : "Trendyol",
+        platform: prefill.platform === "ikas" ? "ikas" : prefill.platform === "Shopify" ? "Shopify" : prefill.platform === "Hepsiburada" ? "Hepsiburada" : "Trendyol",
         seriNo: "",
       });
       setPage("create");

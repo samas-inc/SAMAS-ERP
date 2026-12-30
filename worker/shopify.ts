@@ -12,7 +12,7 @@ type Money = { shopMoney: { amount: string; currencyCode?: string } };
 type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor?: string } };
 type Order = {
   id: string; name: string; createdAt: string; updatedAt: string; cancelledAt: string | null;
-  test: boolean; displayFulfillmentStatus: string; totalPriceSet: Money; totalDiscountsSet: Money;
+  test: boolean; closed: boolean; displayFinancialStatus: string; displayFulfillmentStatus: string; totalPriceSet: Money; totalDiscountsSet: Money;
   lineItems: Page<{ id: string; name: string; quantity: number; sku: string | null;
     variant: { id: string; barcode: string | null } | null; originalUnitPriceSet: Money }>;
   fulfillments: { id: string; createdAt: string; updatedAt: string; status: string; displayStatus: string;
@@ -23,7 +23,7 @@ type Order = {
 type Variant = { id: string; displayName: string; sku: string | null; barcode: string | null;
   image: { url: string } | null; product: { id: string; status: string; featuredImage: { url: string } | null } };
 
-const fields = `id name createdAt updatedAt cancelledAt test displayFulfillmentStatus
+const fields = `id name createdAt updatedAt cancelledAt test closed displayFinancialStatus displayFulfillmentStatus
  totalPriceSet{shopMoney{amount currencyCode}} totalDiscountsSet{shopMoney{amount}}
  lineItems(first:40){pageInfo{hasNextPage} nodes{id name quantity sku variant{id barcode} originalUnitPriceSet{shopMoney{amount}}}}
  fulfillments(first:20){id createdAt updatedAt status displayStatus inTransitAt deliveredAt trackingInfo{number company url}
@@ -60,6 +60,7 @@ export function normalizeOrder(o: Order) {
   const orderId = shortId(o.id);
   const lines = o.lineItems.nodes.flatMap(item => {
     const common = {
+      archived: o.closed, payment_status: o.displayFinancialStatus, package_status: o.displayFulfillmentStatus,
       marketplace: "shopify", order_id: orderId, order_number: o.name, order_date: o.createdAt,
       cancelled_at: o.cancelledAt, updated_at: o.updatedAt, marketplace_product_name: item.name,
       marketplace_sku: item.variant ? shortId(item.variant.id) : "silindi-" + shortId(item.id),
@@ -217,21 +218,21 @@ export async function mapShopify(db:D1Database, variant:string, product:string) 
   return !!r.meta.changes;
 }
 
-export async function shopifyView(db:D1Database) {
+export async function shopifyView(db:D1Database, platform: "shopify" | "ikas" = "shopify") {
   const [products,mappings,sync,raw,stored,dispatched] = await db.batch<Record<string, string>>([
     db.prepare("SELECT id,sku,name,image_url AS imageUrl FROM products WHERE is_active=1 ORDER BY name"),
-    db.prepare("SELECT m.id,'shopify' AS marketplace,m.variant AS marketplace_sku,m.since,p.sku AS product_sku,p.name AS product_name,p.image_url AS product_image_url FROM shopify_mappings m JOIN products p ON p.id=m.product_id WHERE p.is_active=1"),
+    db.prepare(`SELECT m.id,'${platform}' AS marketplace,m.variant AS marketplace_sku,m.since,p.sku AS product_sku,p.name AS product_name,p.image_url AS product_image_url FROM ${platform}_mappings m JOIN products p ON p.id=m.product_id WHERE p.is_active=1`),
     db.prepare("SELECT marketplace,last_sync_at,last_error,activated_at FROM marketplace_sync_state"),
-    db.prepare("SELECT variants FROM shopify_catalog WHERE id=1"),
-    db.prepare("SELECT snapshot FROM shopify_orders ORDER BY updated_at DESC"),
-    db.prepare("SELECT id,shipped_at FROM shopify_dispatch WHERE reversed_at IS NULL")
+    db.prepare(`SELECT variants FROM ${platform}_catalog WHERE id=1`),
+    db.prepare(`SELECT snapshot FROM ${platform}_orders ORDER BY updated_at DESC`),
+    db.prepare(`SELECT id,shipped_at FROM ${platform}_dispatch WHERE reversed_at IS NULL`)
   ]);
   const mapping = new Map(mappings.results.map(m=>[m.marketplace_sku,m]));
   const sent = new Map(dispatched.results.map(d=>[d.id,d.shipped_at]));
   const variants:Variant[]=JSON.parse(String(raw.results[0]?.variants ?? "[]"));
-  const catalog = variants.map(v=>({ marketplace:"shopify",marketplace_sku:shortId(v.id),seller_stock_code:v.sku,
+  const catalog = variants.map(v=>({ marketplace:platform,marketplace_sku:shortId(v.id),seller_stock_code:v.sku,
     barcode:v.barcode,title:v.displayName,image_url:v.image?.url || v.product.featuredImage?.url || null,is_active:Number(v.product.status==="ACTIVE") }));
-  const activated=sync.results.find(s=>s.marketplace==="shopify")?.activated_at;
+  const activated=sync.results.find(s=>s.marketplace===platform)?.activated_at;
   const orders = stored.results.flatMap(row=>(JSON.parse(String(row.snapshot)) as Snapshot).lines).map((l:Line)=>{
     const m=mapping.get(l.marketplace_sku);
     const at=sent.get(l.id);
@@ -240,10 +241,10 @@ export async function shopifyView(db:D1Database) {
       eligible:!!m && !!l.prepared_at && Date.parse(l.prepared_at)>=Date.parse(String(m.since))};
   }).sort((a,b)=>Date.parse(b.order_date)-Date.parse(a.order_date));
   const pending=new Set(catalog.filter(v=>v.is_active).map(v=>v.marketplace_sku));
-  for(const l of orders) if(/^\d+$/.test(l.marketplace_sku)) pending.add(l.marketplace_sku);
-  return { marketplace:"shopify", products:products.results,mappings:mappings.results,sync:sync.results,orders,catalog,returns:[],
-    unmatched:[...pending].filter(v=>!mapping.has(v)).map(marketplace_sku=>({marketplace:"shopify",marketplace_sku})),
+  for(const l of orders) if(platform === "ikas" || /^\d+$/.test(l.marketplace_sku)) pending.add(l.marketplace_sku);
+  return { marketplace:platform, products:products.results,mappings:mappings.results,sync:sync.results,orders,catalog,returns:[],
+    unmatched:[...pending].filter(v=>!mapping.has(v)).map(marketplace_sku=>({marketplace:platform,marketplace_sku})),
     catalogSummary:{total:catalog.length,active:catalog.filter(v=>v.is_active).length,
-      activePackages:new Set(orders.filter(o=>["new","processing"].includes(o.status)).map(o=>o.package_id)).size} };
+      activePackages:new Set(orders.filter(o=>["new","processing","preparing"].includes(o.status)).map(o=>o.package_id)).size} };
 }
 

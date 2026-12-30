@@ -1,3 +1,4 @@
+import { ikasLoonaContact, confirmIkas, mapIkas, syncIkas, type IkasEnv } from "./ikas";
 import { confirmDispatch, mapShopify, shopifyHook, shopifyView, syncShopify, type ShopifyEnv } from "./shopify";
 import type { D1Database } from "@cloudflare/workers-types";
 import { handleLoonaRequest } from "./loona";
@@ -6,7 +7,7 @@ import { getHepsiburadaLabel, getMarketplaceMappings, getTrendyolCommonLabel, in
 import { announce, connectOrders, type StreamEnv } from "./order-room";
 export { OrderRoom } from "./order-room";
 
-interface Env extends StreamEnv, ShopifyEnv {
+interface Env extends StreamEnv, ShopifyEnv, IkasEnv {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
   SESSION_SECRET?: string;
@@ -241,6 +242,7 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
 
   if (url.pathname === "/api/marketplace-mappings" && method === "GET") {
     const marketplace = url.searchParams.get("marketplace");
+    if (marketplace === "ikas") return json(await shopifyView(env.DB,"ikas"),200,origin);
     if (marketplace === "shopify") return json(await shopifyView(env.DB),200,origin);
     if (marketplace !== "trendyol" && marketplace !== "hepsiburada") {
       return json({ error: "Geçerli bir pazaryeri seçin." }, 400, origin);
@@ -253,7 +255,8 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
     if (typeof input?.marketplace !== "string" || typeof input.marketplaceSku !== "string" || typeof input.productId !== "string") {
       return json({ error: "Pazaryeri, ürün kodu ve ERP ürünü gerekli." }, 400, origin);
     }
-    const saved = input.marketplace === "shopify" ? await mapShopify(env.DB,input.marketplaceSku,input.productId)
+    const saved = input.marketplace === "ikas" ? await mapIkas(env.DB,input.marketplaceSku,input.productId)
+      : input.marketplace === "shopify" ? await mapShopify(env.DB,input.marketplaceSku,input.productId)
       : await saveMarketplaceMapping(env.DB, input.marketplace, input.marketplaceSku, input.productId);
     if (!saved) return json({ error: "Eşleştirme kaydedilemedi. Ürünün aktif olduğundan emin olun." }, 400, origin);
     return json({ saved: true }, 200, origin);
@@ -274,7 +277,8 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
 
   const mappingMatch = url.pathname.match(/^\/api\/marketplace-mappings\/([0-9a-f-]{36})$/i);
   if (mappingMatch && method === "DELETE") {
-    const sql = url.searchParams.get("marketplace") === "shopify" ? "DELETE FROM shopify_mappings WHERE id = ?" : "DELETE FROM marketplace_product_mappings WHERE id = ?";
+    const sql = url.searchParams.get("marketplace") === "ikas" ? "DELETE FROM ikas_mappings WHERE id = ?"
+      : url.searchParams.get("marketplace") === "shopify" ? "DELETE FROM shopify_mappings WHERE id = ?" : "DELETE FROM marketplace_product_mappings WHERE id = ?";
     const result = await env.DB.prepare(sql).bind(mappingMatch[1]).run();
     if (!result.meta.changes) return json({ error: "Eşleştirme bulunamadı." }, 404, origin);
     return json({ deleted: true }, 200, origin);
@@ -285,6 +289,17 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
     return json(state.results, 200, origin);
   }
 
+  const contact = url.pathname.match(/^\/api\/marketplaces\/ikas\/loona-contact\/([a-f0-9-]{36})$/i);
+  if (contact && method === "GET") {
+    const result = await ikasLoonaContact(env, contact[1]);
+    return result ? json(result, 200, origin) : json({ error: "Loona siparişi bulunamadı." }, 404, origin);
+  }
+  const ikasDispatch = url.pathname.match(/^\/api\/marketplaces\/ikas\/dispatch\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/i);
+  if (ikasDispatch && method === "POST") {
+    if (!await confirmIkas(env,ikasDispatch[1],ikasDispatch[2])) return json({error:"Paket durumunu ve eşleştirmeyi kontrol edin."},409,origin);
+    context?.waitUntil(announce(env,"ikas"));
+    return json({saved:true},200,origin);
+  }
   const dispatch = url.pathname.match(/^\/api\/marketplaces\/shopify\/dispatch\/(\d+)\/(\d+)$/);
   if (dispatch && method === "POST") {
     if (!await confirmDispatch(env,dispatch[1],dispatch[2])) return json({error:"Gönderim durumu veya ürün eşleştirmesi değişti. Listeyi yenileyin."},409,origin);
@@ -292,6 +307,11 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
     return json({saved:true},200,origin);
   }
   if (url.pathname === "/api/marketplaces/sync" && method === "POST") {
+    if (url.searchParams.get("marketplace") === "ikas") {
+      if (!env.IKAS_CLIENT_SECRET) return json({error:"ikas bağlantısı yapılandırılmamış."},503,origin);
+      context?.waitUntil(syncIkas(env,true));
+      return json({started:true},202,origin);
+    }
     if (url.searchParams.get("marketplace") === "shopify") {
       if (!env.SHOPIFY_CLIENT_SECRET) return json({error:"Shopify bağlantısı yapılandırılmamış."},503,origin);
       context?.waitUntil(syncShopify(env,true));
@@ -420,6 +440,7 @@ const worker = {
   async scheduled(_controller: unknown, env: Env, context: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
     context.waitUntil(syncMarketplaces(env));
     const now = new Date();
+    context.waitUntil(syncIkas(env, now.getUTCMinutes() < 5));
     if (now.getUTCMinutes() < 5) context.waitUntil(syncShopify(env, now.getUTCHours() === 1));
   },
   async fetch(request: Request, env: Env, context: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
