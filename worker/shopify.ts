@@ -118,11 +118,11 @@ export async function storeOrders(db: D1Database, orders: Order[]) {
           AND (json_extract(shopify_orders.snapshot,'$.cancelled') IS NULL OR json_extract(excluded.snapshot,'$.cancelled') IS NOT NULL)`)
         .bind(id, version, JSON.stringify(snapshot)),
       db.prepare(`INSERT INTO shopify_dispatch(id,order_id,product_id,quantity,shipped_at,order_number)
-        SELECT l.value->>'id',o.id,m.product_id,l.value->>'quantity',l.value->>'shipped_at',o.snapshot->>'number'
+        SELECT l.value->>'id',o.id,m.product_id,l.value->>'quantity',COALESCE(l.value->>'shipped_at',l.value->>'prepared_at'),o.snapshot->>'number'
         FROM shopify_orders o, json_each(o.snapshot,'$.lines') l
         JOIN shopify_mappings m ON m.variant=l.value->>'marketplace_sku'
         JOIN products p ON p.id=m.product_id AND p.is_active=1
-        WHERE o.id=? AND o.snapshot->>'cancelled' IS NULL AND l.value->>'shipped_at' IS NOT NULL
+        WHERE o.id=? AND o.snapshot->>'cancelled' IS NULL AND (l.value->>'shipped_at' IS NOT NULL OR (l.value->>'status'='processing' AND julianday(l.value->>'prepared_at') >= julianday('2026-12-30T13:37:00Z')))
           AND julianday(l.value->>'prepared_at') >= julianday(m.since)
         ON CONFLICT(id) DO NOTHING`).bind(id),
       db.prepare(`UPDATE shopify_dispatch SET reversed_at=(SELECT snapshot->>'cancelled' FROM shopify_orders WHERE id=?1)

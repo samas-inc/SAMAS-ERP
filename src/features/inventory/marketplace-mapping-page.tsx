@@ -643,9 +643,9 @@ export function MarketplaceMappingPage() {
             <option value="">Tümü ({packageCount(data.orders)})</option>
             {paymentOptions.map(({ value, count }) => <option key={value} value={value}>{paymentLabels[value] ?? value} ({count})</option>)}
           </select></label>
-          <span>Geçmiş gönderiler stoğu etkilemez.</span>
+          <span>Eşleşen ürünler gönderildiğinde stok otomatik düşer.</span>
         </div>}
-        {marketplace === "shopify" && <p className="marketplace-data-window">Test siparişleri hariçtir. Stok, eşleştirmeden sonra hazırlanan paketlerde taşıyıcı bildirimi veya teslim onayınla düşer. Geçmiş gönderiler stoğu etkilemez.</p>}
+        {marketplace === "shopify" && <p className="marketplace-data-window">Test siparişleri hariçtir. Eşleşen ürünler gönderildiğinde stok otomatik düşer. Geçmiş gönderiler stoğu etkilemez.</p>}
         {marketplace === "trendyol" && <p className="marketplace-data-window">Sayaçlar ERP’ye aktarılan paketleri gösterir. Trendyol eşitlemesi son 30 günü tarar.</p>}
         {error && <div className="marketplace-message error" role="alert">{error}</div>}
         {notice && <div className="marketplace-message success" role="status"><Check size={15} />{notice}</div>}
