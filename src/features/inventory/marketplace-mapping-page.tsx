@@ -1,7 +1,8 @@
 "use client";
 
+import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, ExternalLink, Eye, Package, Printer, RefreshCw, Trash2, Unplug, X } from "lucide-react";
+import { ShoppingBag, Check, Copy, ExternalLink, Eye, Package, Printer, RefreshCw, Trash2, Unplug, X } from "lucide-react";
 import { init as initZplRenderer, zplToBase64MultipleAsync } from "zpl-renderer-js/external";
 import { formatCurrency, Product } from "@/lib/products";
 import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
@@ -63,7 +64,7 @@ type Snapshot = {
 const empty: Snapshot = { marketplace: "trendyol", mappings: [], products: [], unmatched: [], orders: [], catalog: [], catalogSummary: { total: 0, active: 0 }, returns: [], sync: [] };
 let zplRendererReady: ReturnType<typeof initZplRenderer> | null = null;
 const marketplaces: Marketplace[] = ["trendyol", "hepsiburada", "shopify", "ikas"];
-const marketplaceStatusTabs: Record<Marketplace, { id: OrderStatus; label: string; href?: string; extra?: boolean }[]> = {
+const marketplaceStatusTabs: Record<Marketplace, { id: OrderStatus; label: string; href?: string }[]> = {
   ikas: [
     { id: "incoming", label: "Yeni siparişler" },
     { id: "all", label: "Tümü" },
@@ -90,8 +91,8 @@ const marketplaceStatusTabs: Record<Marketplace, { id: OrderStatus; label: strin
     { id: "delivered", label: "Teslim Edilen" },
     { id: "resends", label: "Yeniden Gönderimler", href: "https://partner.trendyol.com/orders/shipment-packages/resends" },
     { id: "awaiting", label: "Askıdaki Siparişler" },
-    { id: "cancelled", label: "İptal Edilenler", extra: true },
-    { id: "returned", label: "İadeler", extra: true },
+    { id: "cancelled", label: "İptal Edilenler" },
+    { id: "returned", label: "İadeler" },
   ],
   hepsiburada: [
     { id: "new", label: "Paketlenecek" },
@@ -101,7 +102,7 @@ const marketplaceStatusTabs: Record<Marketplace, { id: OrderStatus; label: strin
     { id: "undelivered", label: "Teslim edilemedi" },
     { id: "waiting", label: "Ödemesi bekleniyor", href: "https://merchant.hepsiburada.com/fulfilment/payment-awaiting" },
     { id: "cancelled", label: "İptal edildi" },
-    { id: "returned", label: "İadeler", extra: true },
+    { id: "returned", label: "İadeler" },
   ],
 };
 const platformName = (value: string) => value === "ikas" ? "ikas" : value === "shopify" ? "Shopify" : value === "trendyol" ? "Trendyol" : "Hepsiburada";
@@ -156,8 +157,8 @@ function canPrint(order: OrderLine) {
 }
 const packageCount = (orders: OrderLine[]) => new Set(orders.map((order) => order.order_id || order.package_id || order.id)).size;
 function ActivePackages({ count }: { count?: number }) {
-  return <div className="marketplace-active-packages" title="Tüm tarihlerde kargoya verilmeyi bekleyen yeni ve işleme alınmış paketler">
-    Aktif sipariş sayısı <b>{count ?? "—"}</b>
+  return <div className="marketplace-active-packages" title="Seçili dönemden bağımsız aktif siparişler">
+    <span>Aktif sipariş</span><b>{count ?? "—"}</b>
   </div>;
 }
 function MarketplaceProductThumb({ src, alt }: { src: string | null; alt: string }) {
@@ -199,7 +200,9 @@ export function MarketplaceMappingPage() {
   const [activeCounts, setActiveCounts] = useState<Partial<Record<Marketplace, number>>>({});
   const rememberOrders = useCallback((name: Marketplace, result: Snapshot) => {
     setOrdersByMarketplace(current => ({ ...current, [name]: result.orders }));
-    const active = result.catalogSummary.activePackages ?? packageCount(result.orders.filter(order =>
+    const active = name === "ikas"
+      ? packageCount(result.orders.filter(order => matchesTab(order, "incoming")))
+      : result.catalogSummary.activePackages ?? packageCount(result.orders.filter(order =>
       !order.shipped_at && !order.cancelled_at && ["new", "processing"].includes(normalizedStatus(order.status))));
     setActiveCounts(current => ({ ...current, [name]: active }));
   }, []);
@@ -209,6 +212,8 @@ export function MarketplaceMappingPage() {
   const [summaryYear, setSummaryYear] = useState(new Date().getFullYear());
   const [activeOrder, setActiveOrder] = useState<OrderLine | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [cooldown, setCooldown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -496,6 +501,44 @@ export function MarketplaceMappingPage() {
     setNotice("Ürün eşleştirildi.");
   });
 
+  useEffect(() => {
+    if (!cooldown) return;
+    const timer = window.setTimeout(() => setCooldown(false), 300000);
+    return () => window.clearTimeout(timer);
+  }, [cooldown]);
+
+  const syncAll = () => run(async () => {
+    if (cooldown || syncingAll) return;
+    const stores = marketplaces.filter(name => data.sync.some(item => item.marketplace === name && item.last_sync_at));
+    if (!stores.length) throw new Error("Önce bir mağazayı tek başına eşitle.");
+    setSyncingAll(true);
+    setCooldown(true);
+    try {
+      const results = await Promise.allSettled(stores.map(async name => {
+        const response = await fetch("/api/marketplaces/sync?mode=orders&marketplace=" + name, { method: "POST" });
+        if (!response.ok) throw new Error(platformName(name));
+        const result = await response.json() as { skipped?: boolean; changed?: boolean };
+        if (result.changed && !connected) await load(name);
+        return result;
+      }));
+      const failed = stores.filter((_, i) => results[i].status === "rejected");
+      const skipped = results.filter(r => r.status === "fulfilled" && r.value.skipped).length;
+      const checked = stores.length - failed.length - skipped;
+      const check = await fetch("/api/marketplaces/sync", { cache: "no-store" });
+      if (check.ok) {
+        const states = await check.json() as Snapshot["sync"];
+        setData(current => ({ ...current, sync: states }));
+      }
+      if (failed.length) setError("Eşitlenemeyen mağazalar: " + failed.map(platformName).join(", "));
+      if (checked || skipped) setNotice([
+        checked ? checked + " mağazanın siparişleri kontrol edildi." : "",
+        skipped ? skipped + " mağaza son 5 dakika içinde kontrol edildiği için atlandı." : "",
+      ].filter(Boolean).join(" "));
+    } finally {
+      setSyncingAll(false);
+    }
+  });
+
   const sync = () => run(async () => {
     const version = (items: Snapshot["sync"]) => {
       const state = items.find(item => item.marketplace === marketplace);
@@ -507,8 +550,8 @@ export function MarketplaceMappingPage() {
     if (!response.ok) throw new Error(result.error || "Eşitleme başlatılamadı.");
 
     let changed = false;
-    for (let attempt = 0; attempt < 15; attempt++) {
-      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    for (const delay of [2000, 4000, 8000, 16000]) {
+      await new Promise((resolve) => window.setTimeout(resolve, delay));
       const check = await fetch("/api/marketplaces/sync", { cache: "no-store" });
       if (!check.ok) break;
       const states = await check.json() as Snapshot["sync"];
@@ -532,36 +575,37 @@ export function MarketplaceMappingPage() {
   return (
     <div className="marketplace-page">
       <section className="marketplace-overview-panel" aria-label="Pazaryeri sipariş özeti">
+
+        <div className="marketplace-summary-bar">
+          <div className="marketplace-totals"><ShoppingBag size={16} /> Toplam sipariş <strong>{marketplaces.reduce((sum, name) => sum + filteredMarketplaceOrderCounts[name], 0)}</strong>
+            <ActivePackages count={activeTotal} />
+          </div>
         <div className="marketplace-summary-periods" role="group" aria-label="Sipariş özeti tarih filtresi">
           {([{ id: "daily", label: "Günlük" }, { id: "weekly", label: "Haftalık" }, { id: "monthly", label: "Aylık" }, { id: "yearly", label: "Yıllık" }, { id: "all", label: "Tüm zamanlar" }] as { id: SummaryPeriod; label: string }[]).map((period) => <button key={period.id} className={summaryPeriod === period.id ? "active" : ""} onClick={() => setSummaryPeriod(period.id)} aria-pressed={summaryPeriod === period.id}>{period.label}</button>)}
           {summaryPeriod === "yearly" && <select aria-label="Yıl seç" value={summaryYear} onChange={(event) => setSummaryYear(Number(event.target.value))}>{summaryYears.map((year) => <option key={year} value={year}>{year}</option>)}</select>}
         </div>
-        <div className="marketplace-order-overview">
-          <article className="marketplace-order-overview-total">
-            <span>Toplam sipariş</span><strong>{marketplaces.reduce((sum, name) => sum + filteredMarketplaceOrderCounts[name], 0)}</strong>
-            <small>{summaryPeriod === "yearly" ? `${summaryYear} yılı` : summaryPeriod === "all" ? "Tüm zamanlar" : "Seçili dönem"}</small>
-            <ActivePackages count={activeTotal} />
-          </article>
-          {marketplaces.map(name => <article key={name}>
-            <span>{platformName(name)}</span><strong>{filteredMarketplaceOrderCounts[name]}</strong><small>{name === "shopify" || name === "ikas" ? "Sipariş" : "Sipariş paketi"}</small>
-            <ActivePackages count={activeCounts[name]} />
-          </article>)}
+            <button className="primary-button" disabled={busy || cooldown} onClick={() => void syncAll()} title="Bağlı mağazaların siparişlerini katalogları indirmeden kontrol et">
+              <RefreshCw size={15} /> {syncingAll ? "Eşitleniyor…" : "Tümünü eşitle"}
+            </button>
+            {cooldown && !syncingAll && <small>Toplu kontrol 5 dakikada bir yapılabilir.</small>}
         </div>
       </section>
-      <section className="catalog-panel">
-        <nav className="marketplace-tabs" aria-label="Pazaryeri seçimi">
+      <section className="catalog-panel marketplace-store-panel">
+        <nav className="marketplace-store-tabs" aria-label="Pazaryeri seçimi">
           {marketplaces.map((name) => {
             const sync = data.sync.find((item) => item.marketplace === name);
             return (
-              <button key={name} className={marketplace === name ? "active" : ""} onClick={() => {
+              <button key={name} data-market={name} className={marketplace === name ? "active" : ""} onClick={() => {
                 if (name === marketplace) return;
                 setMarketplace(name);
                 setData({ ...empty, marketplace: name, sync: data.sync });
                 setPayment("");
                 setStatus(name === "hepsiburada" ? "processing" : name === "trendyol" ? "new" : "incoming");
               }} aria-pressed={marketplace === name}>
-                <span>{platformName(name)}</span>
-                <small className={sync?.last_error ? "error" : "ok"}>{sync?.last_error ? "Bağlantı sorunu" : sync?.last_sync_at ? "Bağlı" : "Kontrol bekliyor"}</small>
+                <span className="marketplace-store-logo"><Image unoptimized className="marketplace-brand" src={`/platform-logos/${name}.svg?v=2`} alt={platformName(name)} width={112} height={27} /></span>
+                <strong>{filteredMarketplaceOrderCounts[name]}</strong>
+                <small className={sync?.last_error ? "error" : sync?.last_sync_at ? "ok" : ""}>{sync?.last_error ? "Bağlantı sorunu" : sync?.last_sync_at ? "Bağlı" : "Bekliyor"}</small>
+                <span className="store-active" title={name === "ikas" ? "30 Aralık 2026 ve sonrasındaki yeni siparişler" : "Tüm tarihlerde kargoya verilmeyi bekleyenler"}>Aktif <b>{activeCounts[name] ?? "—"}</b></span>
               </button>
             );
           })}
@@ -574,15 +618,18 @@ export function MarketplaceMappingPage() {
             <small className="marketplace-catalog-summary">{platformName(marketplace)} kataloğu: {data.catalogSummary.total} {marketplace === "shopify" || marketplace === "ikas" ? "varyant" : "ürün"} · {data.catalogSummary.active} aktif</small>
             {syncStatus?.last_error && <small className="marketplace-connection-error" role="alert">{syncStatus.last_error}</small>}
           </div>
-          <button className="secondary-button" disabled={busy} onClick={() => void sync()}>
-            <RefreshCw size={15} /> {busy ? "Eşitleniyor…" : "Şimdi eşitle"}
-          </button>
+          <div className="marketplace-sync-actions">
+            <button className="secondary-button" disabled={busy} onClick={() => void sync()}>
+              <RefreshCw size={15} /> Şimdi eşitle
+            </button>
+
+          </div>
         </div>
       </section>
 
       <section className="catalog-panel">
-        <div className="marketplace-status-tabs" role="group" aria-label={`${platformName(marketplace)} sipariş durumu`}>
-          {statusTabs.filter(tab => !tab.extra).map((tab) => tab.href ? (
+        <div key={marketplace} className="marketplace-status-tabs" role="group" aria-label={`${platformName(marketplace)} sipariş durumu`}>
+          {statusTabs.map((tab) => tab.href ? (
             <a key={tab.id} href={tab.href} target="_blank" rel="noopener noreferrer" title="Satıcı panelinde aç">{tab.label}<ExternalLink size={12} /></a>
           ) : marketplace === "ikas" && tab.id !== "all" && tab.id !== "incoming" && !counts[tab.id] && status !== tab.id ? null : (
             <button key={tab.id} className={status === tab.id ? "active" : ""} onClick={() => { if (tab.id === "incoming") setPayment(""); setStatus(tab.id); }} aria-pressed={status === tab.id}>
@@ -590,11 +637,6 @@ export function MarketplaceMappingPage() {
             </button>
           ))}
         </div>
-        {statusTabs.some(tab => tab.extra) && <div className="marketplace-status-tabs marketplace-extra" role="group" aria-label="Diğer işlemler">
-          {statusTabs.filter(tab => tab.extra).map(tab => <button key={tab.id} className={status === tab.id ? "active" : ""} onClick={() => setStatus(tab.id)} aria-pressed={status === tab.id}>
-            {tab.label}<span>{counts[tab.id]}</span>
-          </button>)}
-        </div>}
         {status === "incoming" && <p className="marketplace-data-window">{marketplace === "ikas" ? "30 Aralık 2026’dan itibaren verilen, ödemesi alınmış ve henüz gönderilmemiş siparişler." : "Ödemesi alınan ve henüz gönderilmemiş siparişler, önceki günler dahil."}</p>}
         {marketplace === "ikas" && <div className="marketplace-data-window marketplace-payment">
           <label>Ödeme Durumu <select value={payment} onChange={e => { setPayment(e.target.value); setStatus("all"); }}>

@@ -293,6 +293,7 @@ export async function syncIkas(env: IkasEnv, full: boolean) {
       .bind(now, now)
       .run();
     if (changed || full) await announce(env, "ikas");
+    return { changed };
   } catch (error) {
     console.error("ikas sync", error instanceof Error ? error.message.slice(0,150) : "unknown");
     const message =

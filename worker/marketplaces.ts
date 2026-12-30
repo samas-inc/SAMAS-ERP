@@ -96,7 +96,7 @@ function trendyolLines(data: unknown, status: ShipmentLine["status"]): ShipmentL
   const result: ShipmentLine[] = [];
   for (const item of packages) {
     const pack = asObject(item);
-    const packageId = str(pack.shipmentPackageId ?? pack.id);
+    const packageId = str(pack.shipmentPackageId ?? pack.id ?? pack.packageId);
     const orderNumber = str(pack.orderNumber ?? pack.orderId);
     const lines = Array.isArray(pack.lines) ? pack.lines : Array.isArray(pack.orderLines) ? pack.orderLines : [];
     for (const rawLine of lines) {
@@ -142,7 +142,7 @@ function trendyolLines(data: unknown, status: ShipmentLine["status"]): ShipmentL
   return result;
 }
 
-async function fetchTrendyol(env: MarketplaceEnv, previousSync: string | null): Promise<ShipmentLine[]> {
+async function fetchTrendyol(env: MarketplaceEnv, previousSync: string | null, newestOnly = false): Promise<ShipmentLine[]> {
   if (!env.TRENDYOL_SELLER_ID || (!env.TRENDYOL_TOKEN && (!env.TRENDYOL_API_KEY || !env.TRENDYOL_API_SECRET))) throw new Error("Trendyol API bilgileri yapılandırılmamış.");
   // Trendyol token is already the Base64 Basic Auth credential. Prefer it when
   // configured; otherwise build the credential from the API key/secret pair.
@@ -173,6 +173,7 @@ async function fetchTrendyol(env: MarketplaceEnv, previousSync: string | null): 
     ranges.push({ start, end: Math.min(start + maxRangeMs, now) });
   }
   for (const { api, local } of statuses) {
+    if (newestOnly && api !== "Created") continue;
     for (const range of ranges) {
       for (let page = 0; page < 50; page++) {
         const url = new URL(`https://apigw.trendyol.com/integration/order/sellers/${encodeURIComponent(env.TRENDYOL_SELLER_ID)}/v2/orders`);
@@ -182,6 +183,7 @@ async function fetchTrendyol(env: MarketplaceEnv, previousSync: string | null): 
         url.searchParams.set("orderByField", "PackageLastModifiedDate"); url.searchParams.set("orderByDirection", "DESC");
         const pageData = asObject(await marketplaceFetch(url.toString(), authorization, `${env.TRENDYOL_SELLER_ID} - SelfIntegration`));
         output.push(...trendyolLines(pageData, local));
+        if (newestOnly) return output;
         const totalPages = Number(pageData.totalPages ?? 1);
         if (page + 1 >= totalPages || !Array.isArray(pageData.content) || pageData.content.length === 0) break;
       }
@@ -835,6 +837,17 @@ function trendyolWebhookStatus(value: unknown): ShipmentLine["status"] | null {
   return null;
 }
 
+async function trendyolMappings(env: MarketplaceEnv) {
+  const mappingRows = await env.DB.prepare(`SELECT marketplace_sku, product_id FROM marketplace_product_mappings WHERE marketplace = 'trendyol'
+    UNION ALL
+    SELECT c.marketplace_sku, m.product_id FROM marketplace_catalog_products c JOIN marketplace_product_mappings m
+      ON m.marketplace = c.marketplace AND m.marketplace_sku = c.seller_stock_code COLLATE NOCASE
+    WHERE c.marketplace = 'trendyol' AND c.seller_stock_code IS NOT NULL
+      AND (SELECT COUNT(*) FROM marketplace_catalog_products c2 WHERE c2.marketplace = c.marketplace AND c2.seller_stock_code = c.seller_stock_code COLLATE NOCASE) = 1`)
+    .all<{ marketplace_sku: string; product_id: string }>();
+  return new Map(mappingRows.results.map((row) => [row.marketplace_sku.toLowerCase(), row.product_id]));
+}
+
 export async function ingestTrendyolWebhook(env: MarketplaceEnv, payload: unknown) {
   const root = asObject(payload);
   const findPackages = (value: unknown, depth = 0): unknown[] => {
@@ -853,40 +866,35 @@ export async function ingestTrendyolWebhook(env: MarketplaceEnv, payload: unknow
   };
   const packages = findPackages(payload);
   if (packages.length === 0) throw new Error("Webhook içinde sipariş paketi bulunamadı.");
-  const mappingRows = await env.DB.prepare(`SELECT marketplace_sku, product_id FROM marketplace_product_mappings WHERE marketplace = 'trendyol'
-    UNION ALL
-    SELECT c.marketplace_sku, m.product_id FROM marketplace_catalog_products c JOIN marketplace_product_mappings m
-      ON m.marketplace = c.marketplace AND m.marketplace_sku = c.seller_stock_code COLLATE NOCASE
-    WHERE c.marketplace = 'trendyol' AND c.seller_stock_code IS NOT NULL
-      AND (SELECT COUNT(*) FROM marketplace_catalog_products c2 WHERE c2.marketplace = c.marketplace AND c2.seller_stock_code = c.seller_stock_code COLLATE NOCASE) = 1`)
-    .all<{ marketplace_sku: string; product_id: string }>();
-  const productBySku = new Map(mappingRows.results.map((row) => [row.marketplace_sku.toLowerCase(), row.product_id]));
+  const productBySku = await trendyolMappings(env);
   const state = await env.DB.prepare("SELECT activated_at FROM marketplace_sync_state WHERE marketplace = 'trendyol'")
     .first<{ activated_at: string | null }>();
   const activatedAt = state?.activated_at || new Date(Date.now() - 5 * 60 * 1000).toISOString();
   const lines = packages.flatMap(item => {
     const pack = asObject(item);
-    const status = trendyolWebhookStatus(pack.shipmentPackageStatus ?? pack.status);
+    const status = trendyolWebhookStatus(pack.shipmentPackageStatus)
+      ?? trendyolWebhookStatus(pack.status)
+      ?? (str(pack.shipmentPackageStatus).toLowerCase() === "readytoship" ? "new" : null);
     return status ? trendyolLines({ content: [pack] }, status) : [];
   });
   const changed = await applyLines(env, "trendyol", lines, activatedAt, productBySku);
   return { received: packages.length, processed: lines.length, changed };
 }
 
-async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada", force = false) {
+export async function syncMarketplaceOrders(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburada", force = false, ordersOnly = false) {
   try {
     const now = Date.now();
     const poll = marketplace === "hepsiburada" ? await env.DB.prepare(
       "SELECT fingerprint, checked_full_at, catalog_at FROM marketplace_poll WHERE marketplace = 'hepsiburada'"
     ).first<{ fingerprint: string; checked_full_at: number; catalog_at: number }>() : null;
-    const catalogDue = force || !poll || now - poll.catalog_at >= 12 * 3600000;
+    const catalogDue = !ordersOnly && (force || !poll || now - poll.catalog_at >= 12 * 3600000);
     const fingerprintOf = (lines: ShipmentLine[]) => stableId(JSON.stringify(lines
       .filter(line => line.status === "new" || line.status === "processing")
       .map(line => [line.lineId, line.orderNumber, line.packageId, line.sku, line.quantity, line.status, line.trackingNumber])
       .sort()));
     if (poll && !catalogDue && now - poll.checked_full_at < 30 * 60000) {
       const open = await fetchHepsiburada(env, true);
-      if (await fingerprintOf(open.lines) === poll.fingerprint) return;
+      if (await fingerprintOf(open.lines) === poll.fingerprint) return { changed: false };
     }
     await env.DB.prepare("INSERT OR IGNORE INTO marketplace_sync_state (marketplace, activated_at) VALUES (?, ?)")
       .bind(marketplace, new Date().toISOString()).run();
@@ -909,10 +917,13 @@ async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburad
     if (hepsi) {
       if (catalogDue) await syncHepsiburadaCatalog(env, lines);
       await env.DB.prepare("INSERT OR REPLACE INTO marketplace_poll (marketplace, fingerprint, checked_full_at, catalog_at) VALUES ('hepsiburada', ?, ?, ?)")
-        .bind(await fingerprintOf(lines), now, catalogDue ? now : poll.catalog_at).run();
+        .bind(await fingerprintOf(lines), now, catalogDue ? now : poll?.catalog_at ?? 0).run();
     }
+    // Keep the scheduled Trendyol catalogue and returns run on its own clock.
+    if (ordersOnly && marketplace === "trendyol") return { changed: !!changed };
     await env.DB.prepare("INSERT INTO marketplace_sync_state (marketplace, last_sync_at, last_error) VALUES (?, ?, NULL) ON CONFLICT(marketplace) DO UPDATE SET last_sync_at = excluded.last_sync_at, last_error = NULL")
       .bind(marketplace, new Date().toISOString()).run();
+    return { changed: !!(changed || terminalChanged) };
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : "Bilinmeyen senkronizasyon hatası";
     await env.DB.prepare("INSERT INTO marketplace_sync_state (marketplace, last_error) VALUES (?, ?) ON CONFLICT(marketplace) DO UPDATE SET last_error = excluded.last_error WHERE marketplace_sync_state.last_error IS NOT excluded.last_error")
@@ -921,13 +932,30 @@ async function runOne(env: MarketplaceEnv, marketplace: "trendyol" | "hepsiburad
   }
 }
 
-export async function syncMarketplaces(env: MarketplaceEnv, forceTrendyol = false) {
-  await runOne(env, "hepsiburada", forceTrendyol);
+// One page of recent Created packages. Look up only their indexed keys before loading mappings.
+export async function recoverTrendyolOrders(env: MarketplaceEnv) {
+  if (!env.TRENDYOL_SELLER_ID) return;
+  const lines = await fetchTrendyol(env, new Date().toISOString(), true);
+  if (!lines.length) return;
+  const keys = JSON.stringify(lines.map(l => [l.packageId, l.lineId]));
+  const missing = await env.DB.prepare(`SELECT k.key AS idx FROM json_each(?) k
+    LEFT JOIN marketplace_shipment_lines s ON s.marketplace='trendyol'
+      AND s.package_id=k.value->>0 AND s.line_id=k.value->>1
+    WHERE s.id IS NULL OR s.status IN ('awaiting','open')`).bind(keys).all<{idx:number}>();
+  if (!missing.results.length) return;
+  const products = await trendyolMappings(env);
+  if (await applyLines(env, "trendyol", missing.results.map(row => lines[row.idx]), new Date().toISOString(), products))
+    await announce(env, "trendyol");
+}
+
+export async function syncMarketplaces(env: MarketplaceEnv, forceTrendyol = false, only?: "trendyol" | "hepsiburada") {
+  if (only !== "trendyol") await syncMarketplaceOrders(env, "hepsiburada", forceTrendyol);
+  if (only === "hepsiburada") return;
   const lastTrendyolSync = await env.DB.prepare("SELECT last_sync_at FROM marketplace_sync_state WHERE marketplace = 'trendyol'")
     .first<{ last_sync_at: string | null }>();
   const elapsed = lastTrendyolSync?.last_sync_at ? Date.now() - Date.parse(lastTrendyolSync.last_sync_at) : Number.POSITIVE_INFINITY;
-  if (!forceTrendyol && elapsed < 6 * 60 * 60 * 1000) return;
-  await runOne(env, "trendyol");
+  if (!forceTrendyol && elapsed < 6 * 60 * 60 * 1000) return recoverTrendyolOrders(env);
+  await syncMarketplaceOrders(env, "trendyol");
   const afterTrendyolSync = await env.DB.prepare("SELECT last_sync_at, last_error FROM marketplace_sync_state WHERE marketplace = 'trendyol'")
     .first<{ last_sync_at: string | null; last_error: string | null }>();
   if (env.TRENDYOL_WEBHOOK_ID && afterTrendyolSync?.last_sync_at && afterTrendyolSync.last_sync_at !== lastTrendyolSync?.last_sync_at && !afterTrendyolSync.last_error) {

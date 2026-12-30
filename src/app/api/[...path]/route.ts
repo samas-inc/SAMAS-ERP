@@ -35,7 +35,7 @@ async function forwardToInventoryApi(request: NextRequest, context: RouteContext
       headers,
       body: hasBody ? await request.arrayBuffer() : undefined,
       cache: "no-store",
-      signal: AbortSignal.timeout(/^marketplaces\/(trendyol|hepsiburada)\/labels\//.test(pathname) ? 45_000 : 15_000),
+      signal: AbortSignal.timeout(pathname === "marketplaces/sync" || /^marketplaces\/(trendyol|hepsiburada)\/labels\//.test(pathname) ? 45_000 : 15_000),
     });
     const responseHeaders = new Headers({ "Cache-Control": "no-store" });
     const upstreamContentType = upstream.headers.get("content-type");

@@ -2,7 +2,7 @@ import { ikasLoonaContact, confirmIkas, mapIkas, syncIkas, type IkasEnv } from "
 import { confirmDispatch, mapShopify, shopifyHook, shopifyView, syncShopify, type ShopifyEnv } from "./shopify";
 import type { D1Database } from "@cloudflare/workers-types";
 import { handleLoonaRequest } from "./loona";
-import { getHepsiburadaLabel, getMarketplaceMappings, getTrendyolCommonLabel, ingestTrendyolWebhook, saveMarketplaceMapping, syncMarketplaces } from "./marketplaces";
+import { getHepsiburadaLabel, getMarketplaceMappings, getTrendyolCommonLabel, ingestTrendyolWebhook, saveMarketplaceMapping, syncMarketplaceOrders, syncMarketplaces } from "./marketplaces";
 
 import { announce, connectOrders, type StreamEnv } from "./order-room";
 export { OrderRoom } from "./order-room";
@@ -307,17 +307,35 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
     return json({saved:true},200,origin);
   }
   if (url.pathname === "/api/marketplaces/sync" && method === "POST") {
-    if (url.searchParams.get("marketplace") === "ikas") {
+    const name = url.searchParams.get("marketplace");
+    if (name !== "ikas" && name !== "shopify" && name !== "trendyol" && name !== "hepsiburada")
+      return json({error:"Geçersiz pazaryeri."},400,origin);
+    if (url.searchParams.get("mode") === "orders") {
+      // One invocation per store keeps external API calls under separate subrequest limits.
+      const now = Date.now();
+      const lock = await env.DB.prepare(`INSERT INTO marketplace_poll(marketplace,fingerprint,checked_full_at,catalog_at)
+        SELECT ?1,'',?2,0 FROM marketplace_sync_state WHERE marketplace=?3 AND last_sync_at IS NOT NULL
+        ON CONFLICT(marketplace) DO UPDATE SET checked_full_at=excluded.checked_full_at
+        WHERE marketplace_poll.checked_full_at <= ?4`)
+        .bind("manual:" + name, now, name, now - 300000).run();
+      if (!lock.meta.changes) return json({ skipped:true },200,origin);
+      const task = name === "ikas" ? syncIkas(env,false) : name === "shopify" ? syncShopify(env,false,true)
+        : syncMarketplaceOrders(env,name,false,true);
+      context?.waitUntil(task);
+      const result = await task;
+      return result ? json(result,200,origin) : json({error:"Siparişler eşitlenemedi."},502,origin);
+    }
+    if (name === "ikas") {
       if (!env.IKAS_CLIENT_SECRET) return json({error:"ikas bağlantısı yapılandırılmamış."},503,origin);
       context?.waitUntil(syncIkas(env,true));
       return json({started:true},202,origin);
     }
-    if (url.searchParams.get("marketplace") === "shopify") {
+    if (name === "shopify") {
       if (!env.SHOPIFY_CLIENT_SECRET) return json({error:"Shopify bağlantısı yapılandırılmamış."},503,origin);
       context?.waitUntil(syncShopify(env,true));
       return json({started:true},202,origin);
     }
-    context?.waitUntil(syncMarketplaces(env, true));
+    context?.waitUntil(syncMarketplaces(env, true, name));
     return json({ started: true }, 202, origin);
   }
 

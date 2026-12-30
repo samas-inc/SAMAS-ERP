@@ -152,14 +152,14 @@ export async function confirmDispatch(env: ShopifyEnv, id: string, pkg: string) 
   return result.meta.changes > 0;
 }
 
-export async function syncShopify(env: ShopifyEnv, full = false) {
+export async function syncShopify(env: ShopifyEnv, full = false, recentOnly = false) {
   if (!env.SHOPIFY_CLIENT_SECRET) return;
   const now = new Date().toISOString();
   try {
     const last = await env.DB.prepare("SELECT last_sync_at FROM marketplace_sync_state WHERE marketplace='shopify'").first<string>("last_sync_at");
     // Carrier events sometimes update only the fulfillment. Recheck recent orders as well.
     const filter = full || !last ? null : "updated_at:>='" + new Date(Date.parse(last)-3600000).toISOString()
-      + "' OR created_at:>='" + new Date(Date.now()-14*86400000).toISOString() + "'";
+      + (recentOnly ? "'" : "' OR created_at:>='" + new Date(Date.now()-14*86400000).toISOString() + "'");
     let cursor: string | null = null;
     let changed = false;
     do {
@@ -183,6 +183,7 @@ export async function syncShopify(env: ShopifyEnv, full = false) {
     await env.DB.prepare(`INSERT INTO marketplace_sync_state(marketplace,last_sync_at,activated_at) VALUES('shopify',?,?)
       ON CONFLICT(marketplace) DO UPDATE SET last_sync_at=excluded.last_sync_at,last_error=NULL,activated_at=COALESCE(activated_at,excluded.activated_at)`).bind(now,now).run();
     if (changed || full) await announce(env, "shopify");
+    return { changed };
   } catch (e) {
     await env.DB.prepare(`INSERT INTO marketplace_sync_state(marketplace,last_error) VALUES('shopify',?)
       ON CONFLICT(marketplace) DO UPDATE SET last_error=excluded.last_error WHERE last_error IS NOT excluded.last_error`)
