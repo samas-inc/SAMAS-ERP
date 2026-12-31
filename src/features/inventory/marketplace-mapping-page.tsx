@@ -378,6 +378,7 @@ function stockReport(r:{error?:string;started?:number;sent?:number;ticket?:strin
 }
 
 export function MarketplaceMappingPage({initial = "trendyol"}: {initial?: Marketplace}) {
+  const [showListings,setShowListings]=useState(false);
   const [marketplace, setMarketplace] = useState<Marketplace>(initial);
   const [payment, setPayment] = useState("");
   const statusTabs = marketplaceStatusTabs[marketplace];
@@ -721,14 +722,18 @@ export function MarketplaceMappingPage({initial = "trendyol"}: {initial?: Market
             {cooldown && !syncingAll && <small>Toplu kontrol 5 dakikada bir yapılabilir.</small>}
         </>}>
         <StockExport key={marketplace} market={marketplace} busy={busy || syncingAll} onSync={() => void sync()}>
-            <h2><Unplug size={17} /> {platformName(marketplace)} siparişleri</h2>
+            <h2><Unplug size={17} /> {platformName(marketplace)} {showListings ? "mağazası" : "siparişleri"}</h2>
             <small className="marketplace-catalog-summary">{connected ? "Canlı bağlantı açık" : "Canlı bağlantı bekleniyor"}</small>
             <p>{syncStatus?.last_sync_at ? `Son başarılı eşitleme: ${new Date(syncStatus.last_sync_at).toLocaleString("tr-TR")}` : "Henüz başarılı eşitleme yok"}</p>
-            <small className="marketplace-catalog-summary">{platformName(marketplace)} kataloğu: {data.catalogSummary.total} {marketplace === "shopify" || marketplace === "ikas" ? "varyant" : "ürün"} · {data.catalogSummary.active} aktif</small>
+            {!showListings && <small className="marketplace-catalog-summary">{platformName(marketplace)} kataloğu: {data.catalogSummary.total} {marketplace === "shopify" || marketplace === "ikas" ? "varyant" : "ürün"} · {data.catalogSummary.active} aktif</small>}
             {syncStatus?.last_error && <small className="marketplace-connection-error" role="alert">{syncStatus.last_error}</small>}
         </StockExport>
       </MarketplaceSummary>
-
+      <nav className="offer-nav" aria-label="Mağaza işlemleri">
+        <button aria-pressed={!showListings} onClick={()=>setShowListings(false)}>Siparişler</button>
+        <button aria-pressed={showListings} onClick={()=>setShowListings(true)}>Ürün yönetimi</button>
+      </nav>
+      {showListings ? <Listings key={marketplace} market={marketplace} data={data} /> : <>
       <section className="catalog-panel">
         <div key={marketplace} className="marketplace-status-tabs" role="group" aria-label={`${platformName(marketplace)} sipariş durumu`}>
           {statusTabs.map((tab) => tab.href ? (
@@ -867,6 +872,7 @@ export function MarketplaceMappingPage({initial = "trendyol"}: {initial?: Market
         ) : <div className="marketplace-empty">Henüz aktif eşleştirme yok.</div>}
       </section>
 
+      </>}
       {activeOrder && (
         <ModalBackdrop onClose={closeOrder}>
           <section className="product-modal marketplace-order-modal" role="dialog" aria-modal="true" aria-labelledby="marketplace-order-title">
@@ -916,5 +922,350 @@ export function MarketplaceMappingPage({initial = "trendyol"}: {initial?: Market
         </ModalBackdrop>
       )}
     </div>
+  );
+}
+
+type Offer = {
+  id: string;
+  key: string;
+  sku: string;
+  barcode: string;
+  title: string;
+  stock: number | null;
+  price: number | null;
+  list: number | null;
+  state: string;
+  enabled: boolean;
+  locked: boolean;
+  revision: string;
+  group: string;
+};
+const lira = (n: number | null) =>
+  n === null
+    ? "—"
+    : (n / 100).toLocaleString("tr-TR", { style: "currency", currency: "TRY" });
+const amount = (s: string) =>
+  /^\d{1,8}([.,]\d{1,2})?$/.test(s)
+    ? Math.round(Number(s.replace(",", ".")) * 100)
+    : 0;
+function Listings({ market, data }: { market: Marketplace; data: Snapshot }) {
+  const [items, setItems] = useState<Offer[]>([]);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("");
+  const [edit, setEdit] = useState<Offer | null>(null);
+  const [sale, setSale] = useState(""),
+    [list, setList] = useState("");
+  const [message, setMessage] = useState(""),
+    [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const url = "/api/marketplaces/listings?marketplace=" + market;
+  useEffect(() => {
+    const c = new AbortController();
+    fetch(url, { cache: "no-store", signal: c.signal })
+      .then((r) => r.json())
+      .then((b) => {
+        if (c.signal.aborted) return;
+        if (!b.items) throw Error(b.error || "Ürünler alınamadı.");
+        setItems(
+          (b.items as Offer[]).sort(
+            (a, b) =>
+              Number(b.state === "Satışta") - Number(a.state === "Satışta"),
+          ),
+        );
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) {
+          setError(e.message);
+          setLoading(false);
+        }
+      });
+    return () => c.abort();
+  }, [url, refresh]);
+  function reload() {
+    setLoading(true);
+    setError("");
+    setEdit(null);
+    setRefresh((n) => n + 1);
+  }
+  const rows = items.map((v) => {
+    const p = data.catalog.find((c) => c.marketplace_sku === v.key);
+    const mapping = data.mappings.find((c) => c.marketplace_sku === v.key);
+    return {
+      ...v,
+      name: v.title || p?.title || mapping?.product_name || v.key,
+      code: v.barcode || p?.barcode,
+      erp: mapping?.product_sku,
+      image: p?.image_url || mapping?.product_image_url || null,
+    };
+  });
+  const groups = [
+    "",
+    ...new Set(rows.map((v) => v.state)),
+    "İndirimli",
+    "Fiyatsız",
+    "Eşleşmemiş",
+  ];
+  const matches = (v: (typeof rows)[number], f: string) =>
+    !f ||
+    v.state === f ||
+    (f === "İndirimli" && !!v.price && Number(v.list) > v.price) ||
+    (f === "Fiyatsız" && !v.price) ||
+    (f === "Eşleşmemiş" && !v.erp);
+  const shown = rows.filter(
+    (v) =>
+      matches(v, filter) &&
+      [v.name, v.sku, v.code, v.erp, v.id]
+        .join(" ")
+        .toLocaleLowerCase("tr")
+        .includes(search.trim().toLocaleLowerCase("tr")),
+  );
+  const statusAction = (v: Offer) =>
+    market === "trendyol"
+      ? v.enabled
+        ? "Arşivle"
+        : "Arşivden çıkar"
+      : market === "shopify"
+        ? v.enabled
+          ? "Taslağa al"
+          : "Aktifleştir"
+        : v.enabled
+          ? "Satışa kapat"
+          : "Satışa aç";
+  async function save(v: (typeof rows)[number], priceChange: boolean) {
+    const price = amount(sale),
+      original = list ? amount(list) : null;
+    if (priceChange && (!price || (list && (!original || original < price)))) {
+      setError(
+        "Geçerli bir fiyat girin. Liste fiyatı satış fiyatından düşük olamaz.",
+      );
+      return;
+    }
+    const detail = priceChange
+      ? "Satış fiyatı " +
+        lira(v.price) +
+        " → " +
+        lira(price) +
+        (market !== "hepsiburada"
+          ? "\nListe fiyatı " + lira(v.list) + " → " + lira(original || price)
+          : "")
+      : statusAction(v) +
+        (["ikas", "shopify"].includes(market)
+          ? " · Ürünün tüm varyantları etkilenecek."
+          : market === "trendyol"
+            ? " · Trendyol arşiv durumu değişecek."
+            : "");
+    if (
+      !window.confirm(
+        [
+          platformName(market),
+          v.name,
+          v.sku || v.id,
+          detail,
+          "Mağazada bu değişikliği onaylıyor musun?",
+        ].join("\n"),
+      )
+    )
+      return;
+    setSaving(true);
+    setMessage("");
+    setError("");
+    try {
+      const r = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: v.id,
+          revision: v.revision,
+          confirm: true,
+          action: priceChange ? "price" : v.enabled ? "close" : "open",
+          price,
+          list: original,
+        }),
+      });
+      const b = await r.json();
+      if (!r.ok || b.error) throw Error(b.error || "İşlem tamamlanamadı.");
+      setMessage(
+        v.name +
+          " · " +
+          (b.ticket
+            ? "İşlem sıraya alındı. Sonucu Yenile ile kontrol edin. İşlem no " +
+              b.ticket
+            : "İstek kabul edildi. Güncel durumu listeden kontrol edin."),
+      );
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "İşlem doğrulanamadı.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <section className="catalog-panel offers">
+      <div className="offers-head">
+        <h2>
+          {platformName(market)} ürünleri{" "}
+          <span className="table-count">
+            {shown.length} {market === "hepsiburada" ? "ilan" : "varyant"}
+          </span>
+        </h2>
+        <input
+          type="search"
+          aria-label="Ürün ara"
+          placeholder="Ürün, stok kodu veya barkod"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setEdit(null);
+            setError("");
+          }}
+          disabled={saving || loading}
+        />
+        <button
+          className="secondary-button"
+          disabled={loading || saving}
+          onClick={() => {
+            setMessage("");
+            reload();
+          }}
+        >
+          <RefreshCw size={14} /> Yenile
+        </button>
+      </div>
+      {market === "trendyol" && !loading && (
+        <small style={{ padding: "0 20px 12px" }}>
+          Arşiv dışı{" "}
+          {new Set(items.filter((v) => v.enabled).map((v) => v.group)).size}{" "}
+          ürün · Aşağıdaki sayılar arşiv dahil varyantları gösterir.
+        </small>
+      )}
+      <div className="offers-tabs">
+        {groups.map((f) => (
+          <button
+            key={f}
+            disabled={saving || loading}
+            aria-pressed={filter === f}
+            onClick={() => {
+              setFilter(f);
+              setEdit(null);
+              setError("");
+            }}
+          >
+            {f || (market === "hepsiburada" ? "Tüm ilanlar" : "Tüm varyantlar")}{" "}
+            <b>{rows.filter((v) => matches(v, f)).length}</b>
+          </button>
+        ))}
+      </div>
+      {message && <p role="status">{message}</p>}
+      {error && !edit && <p role="alert">{error}</p>}
+      {loading ? (
+        <p>Mağazadan ürünler alınıyor…</p>
+      ) : !shown.length && !error ? (
+        <p>Bu filtrede ürün bulunamadı.</p>
+      ) : (
+        shown.map((v) => (
+          <article key={v.id}>
+            <div className="offer-row">
+              <div className="offer-main">
+                <MarketplaceProductThumb src={v.image} alt="" />
+                <div>
+                  <strong>{v.name}</strong>
+                  <small>
+                    {[v.sku, v.code, v.erp && "ERP " + v.erp]
+                      .filter(Boolean)
+                      .join(" · ") || v.id}
+                  </small>
+                </div>
+              </div>
+              <span className="offer-state" data-live={v.state === "Satışta"}>
+                {v.state}
+              </span>
+              <div>
+                <small>Stok</small>
+                <strong>{v.stock ?? "—"}</strong>
+              </div>
+              <div>
+                {v.price && v.list && v.list > v.price ? (
+                  <small>
+                    <s>{lira(v.list)}</s> −%
+                    {Math.round(100 * (1 - v.price / v.list))}
+                  </small>
+                ) : (
+                  <small>Satış fiyatı</small>
+                )}
+                <strong>{v.price ? lira(v.price) : "—"}</strong>
+              </div>
+              <button
+                className="secondary-button"
+                disabled={saving || v.locked}
+                onClick={() => {
+                  setEdit(edit?.id === v.id ? null : v);
+                  setSale(v.price ? String(v.price / 100) : "");
+                  setList(
+                    v.list && v.list > Number(v.price)
+                      ? String(v.list / 100)
+                      : "",
+                  );
+                  setError("");
+                  setMessage("");
+                }}
+              >
+                {v.locked ? "Kısıtlı" : edit?.id === v.id ? "Vazgeç" : "Yönet"}
+              </button>
+            </div>
+            {edit?.id === v.id && (
+              <div className="offer-edit">
+                <label>
+                  Satış fiyatı (₺)
+                  <input
+                    inputMode="decimal"
+                    value={sale}
+                    onChange={(e) => setSale(e.target.value)}
+                  />
+                </label>
+                {market !== "hepsiburada" && (
+                  <label>
+                    Liste fiyatı (₺)
+                    <input
+                      inputMode="decimal"
+                      placeholder="İndirim yok"
+                      value={list}
+                      onChange={(e) => setList(e.target.value)}
+                    />
+                  </label>
+                )}
+                <button
+                  className="primary-button"
+                  disabled={
+                    saving ||
+                    !amount(sale) ||
+                    (amount(sale) === v.price &&
+                      (amount(list) || v.price) === (v.list || v.price))
+                  }
+                  onClick={() => void save(v, true)}
+                >
+                  Fiyatı güncelle
+                </button>
+                <button
+                  className="secondary-button"
+                  disabled={saving}
+                  onClick={() => void save(v, false)}
+                >
+                  {statusAction(v)}
+                </button>
+                {market !== "hepsiburada" && (
+                  <small style={{ flexBasis: "100%" }}>
+                    Liste fiyatını boş bırakırsanız indirim kaldırılır.
+                  </small>
+                )}
+                {error && <p role="alert">{error}</p>}
+              </div>
+            )}
+          </article>
+        ))
+      )}
+    </section>
   );
 }

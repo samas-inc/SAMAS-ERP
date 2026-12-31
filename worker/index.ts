@@ -1,3 +1,4 @@
+import { manageListings } from "./listings";
 import { channels, exportStock } from "./stock-export";
 import { ikasLoonaContact, confirmIkas, mapIkas, syncIkas, type IkasEnv } from "./ikas";
 import { confirmDispatch, mapShopify, shopifyHook, shopifyView, syncShopify, type ShopifyEnv } from "./shopify";
@@ -239,6 +240,13 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
       env.DB.prepare("SELECT id, product_id, type, quantity, occurred_at, note FROM stock_movements ORDER BY occurred_at DESC").all<{ id: string; product_id: string; type: "in" | "out"; quantity: number; occurred_at: string; note: string }>(),
     ]);
     return json({ categories: categoryRows.results.map((row) => row.name), movements: movementRows.results.map((row) => ({ id: row.id, productId: row.product_id, type: row.type, quantity: row.quantity, occurredAt: row.occurred_at, note: row.note })) }, 200, origin);
+  }
+
+  if (url.pathname === "/api/marketplaces/listings" && (method === "GET" || method === "POST")) {
+    const market = channels.find(m => m === url.searchParams.get("marketplace"));
+    if (!market) return json({error:"Pazaryeri seçin"},400,origin);
+    const result = await manageListings(env,market,request);
+    return json(result,result.error ? 400 : 200,origin);
   }
 
   if(url.pathname==="/api/marketplaces/stock-export"){

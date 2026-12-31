@@ -243,18 +243,24 @@ function normalizeRecordInput(form: Record<string, unknown>) {
   return record;
 }
 
+class DuplicateSerial extends Error {
+  constructor(readonly serial: string) {
+    super("Bu seri numarası sistemde zaten kayıtlı.");
+  }
+}
+
 async function saveRecord(env: Env, form: Record<string, unknown>) {
   const input = normalizeRecordInput(form);
   if (input.seriNo) {
     const duplicate = await env.DB.prepare("SELECT id FROM loona_devices WHERE serial_number = ? COLLATE NOCASE LIMIT 1").bind(input.seriNo).first<{ id: string }>();
-    if (duplicate) throw new Error("Bu seri numarası sistemde zaten kayıtlı!");
+    if (duplicate) throw new DuplicateSerial(input.seriNo);
   }
   const id = uuid(), now = new Date().toISOString(), version = uuid();
   try { await env.DB.prepare(`INSERT INTO loona_devices
     (id, customer_name, phone, address, serial_number, platform, email, order_date, shipment_date, legacy_faults, legacy_operations, order_number, service_json, company_name, created_at, updated_at, version)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(id, input.adSoyad, input.telefon, input.adres, input.seriNo, input.platform, input.email, input.siparisTarihi, input.gonderimTarihi, input.bildirilenArizalar, input.yapilanIslemler, input.siparisNo, JSON.stringify(input.servis), input.firmaAdi, now, now, version).run(); }
-  catch (error) { if (error instanceof Error && error.message.toLowerCase().includes("unique")) throw new Error("Bu seri numarası sistemde zaten kayıtlı!"); throw error; }
+  catch (error) { if (error instanceof Error && error.message.toLowerCase().includes("unique")) throw new DuplicateSerial(input.seriNo); throw error; }
   return { success: true, message: "Müşteri kaydı başarıyla oluşturuldu.", row: id, kayitId: id };
 }
 
@@ -436,6 +442,14 @@ function technicalServiceSingleSheetData(list: Device[]) {
 async function handleRpc(env: Env, method: string, args: unknown[]) {
   const list = () => records(env);
   switch (method) {
+    case "seriKaydi": {
+      const serial = text(args[0]);
+      if (!serial) throw new Error("Seri numarası gerekli.");
+      const row = await env.DB.prepare("SELECT * FROM loona_devices WHERE serial_number = ? COLLATE NOCASE LIMIT 1").bind(serial).first<DeviceRow>();
+      if (!row) throw new Error("Kayıt artık bulunamıyor.");
+      const visits = await env.DB.prepare("SELECT * FROM loona_service_visits WHERE device_id = ? ORDER BY created_at ASC, rowid ASC").bind(row.id).all<VisitRow>();
+      return deviceFromRow(row, visits.results.map(visitFromRow), 0);
+    }
     case "kayitEkle": return saveRecord(env, (args[0] || {}) as Record<string, unknown>);
     case "kurumsalTopluKayit": {
       const form = (args[0] || {}) as Record<string, unknown>, serials = args[1];
@@ -443,12 +457,12 @@ async function handleRpc(env: Env, method: string, args: unknown[]) {
       if (!Array.isArray(serials) || !serials.length || serials.length > 100) throw new Error("1–100 seri numarası girin.");
       const clean = serials.map(text);
       if (clean.some((x) => !x) || new Set(clean.map(normalized)).size !== clean.length) throw new Error("Boş veya tekrarlanan seri numarası.");
-      const saved: string[] = [], failed: string[] = [];
+      const saved: string[] = [], failed: string[] = [], duplicates: string[] = [];
       for (const serial of clean) {
         try { await saveRecord(env, { ...form, seriNo: serial, servis: {} }); saved.push(serial); }
-        catch (error) { failed.push(`${serial}: ${error instanceof Error ? error.message : "Kayıt yapılamadı."}`); }
+        catch (error) { if (error instanceof DuplicateSerial) duplicates.push(error.serial); failed.push(`${serial}: ${error instanceof Error ? error.message : "Kayıt yapılamadı."}`); }
       }
-      return { success: !failed.length, saved, failed };
+      return { success: !failed.length, saved, failed, duplicates };
     }
     case "kurumsalFirmalariGetir": {
       const names = (await list()).filter((r) => r.platform === "Kurumsal" && r.firmaAdi).map((r) => r.firmaAdi);
@@ -578,6 +592,7 @@ export async function handleLoonaRequest(request: Request, env: Env) {
     return Response.json({ result }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "İşlem tamamlanamadı.";
+    if (error instanceof DuplicateSerial) return Response.json({ error: message, duplicateSerial: error.serial }, { status: 409, headers: { "Cache-Control": "no-store" } });
     return Response.json({ error: message }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
 }

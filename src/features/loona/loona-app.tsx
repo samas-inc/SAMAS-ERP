@@ -127,7 +127,13 @@ const serviceDurationDays = (start: string, end: string) => { const parse = (val
 const normalizeCompany = (value: string) => value.normalize("NFKD").replace(/[^a-z0-9]/gi, "").toLocaleLowerCase("en-US");
 const escapeHtml = (value: unknown) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const hasService = (record: Device) => Boolean(record.bildirilenArizalar || record.yapilanIslemler || record.servis?.arizalar?.length || record.basvurular?.length || Object.entries(record.servis || {}).some(([key, value]) => key !== "urun" && key !== "arizalar" && Boolean(value)));
-const rpc = async <T,>(method: string, ...args: unknown[]): Promise<T> => { const response = await fetch("/api/loona/rpc", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ method, args }) }); const data = await response.json() as { result?: T; error?: string }; if (!response.ok) throw new Error(data.error || "İşlem tamamlanamadı."); return data.result as T; };
+class SerialConflict extends Error {
+  constructor(readonly serial: string) { super("Seri numarası zaten kayıtlı."); }
+}
+
+const rpc = async <T,>(method: string, ...args: unknown[]): Promise<T> => { const response = await fetch("/api/loona/rpc", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ method, args }) }); const data = await response.json() as { result?: T; error?: string; duplicateSerial?: string };
+  if (data.duplicateSerial) throw new SerialConflict(data.duplicateSerial);
+  if (!response.ok) throw new Error(data.error || "İşlem tamamlanamadı."); return data.result as T; };
 
 function Logo({ name, className = "" }: { name: string; className?: string }) {
   const [failed, setFailed] = useState(false);
@@ -580,6 +586,7 @@ export function LoonaApp() {
   const [page, setPage] = useState<Page>("home");
   const [activity, setActivity] = useState<Activity[]>([]);
   const [activityError, setActivityError] = useState("");
+  const [duplicates, setDuplicates] = useState<string[]>([]);
   const [draft, setDraft] = useState<Draft>(blankDraft);
   const bulkSerialNextId = useRef(1);
   const [bulkSerials, setBulkSerials] = useState([{ id: 0, value: "" }]);
@@ -703,19 +710,40 @@ export function LoonaApp() {
   const closeOverlay = () => { if (window.history.state?.loonaModal) { window.history.back(); return; } setSelected(null); setPdfFaultPickerOpen(false); setCompanyGroup(null); setEditing(false); setServiceVisit(false); setEditingVisit(null); };
   const setField = (key: keyof Draft, value: string) => setDraft((current) => ({ ...current, [key]: value }));
   const searchRecords = async (event: FormEvent) => { event.preventDefault(); setBusy(true); setError(""); setSearched(true); try { const result = await rpc<Device[]>("kayitSorgula", query); setSearchResults(result); } catch (cause) { setSearchResults([]); setError(cause instanceof Error ? cause.message : "Sorgu tamamlanamadı."); } finally { setBusy(false); } };
+  const viewDuplicate = async (serial: string) => {
+    setBusy(true);
+    try {
+      openRecord(await rpc<Device>("seriKaydi", serial));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Kayıt açılamadı.");
+    } finally { setBusy(false); }
+  };
   const submitRecord = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true); setError(""); setMessage(""); setSuccessMessage("");
+    setDuplicates([]);
     const payload = { ...draft, siparisTarihi: parseDateInput(draft.siparisTarihi) || draft.siparisTarihi, gonderimTarihi: parseDateInput(draft.gonderimTarihi) || draft.gonderimTarihi, servis: { ...draft.servis, urun: "Loona Petbot" } };
     const serials = bulkSerials.map(({ value }) => value.trim()).filter(Boolean);
     try {
       if (payload.platform === "Kurumsal" && serials.length) {
-        const result = await rpc<{ saved: string[]; failed: string[] }>("kurumsalTopluKayit", payload, serials);
-        if (result.failed.length) { setMessage(`${result.saved.length} cihaz kaydedildi, ${result.failed.length} kayıt başarısız.`); setError(result.failed.join("\n")); }
+        const result = await rpc<{ saved: string[]; failed: string[]; duplicates?: string[] }>("kurumsalTopluKayit", payload, serials);
+        if (result.failed.length) {
+          setDuplicates(result.duplicates || []);
+          setError(result.failed.filter(line => !result.duplicates?.some(serial => line.startsWith(serial + ": "))).join("\n"));
+          if (result.saved.length) {
+            setMessage(result.saved.length + " cihaz kaydedildi. Kalan seri numaralarını kontrol edin.");
+            setBulkSerials(current => current.filter(item => !result.saved.includes(item.value.trim())));
+            void refreshActivity();
+          }
+          return;
+        }
         else setSuccessMessage(`${result.saved.length} cihaz kaydedildi.`);
       }
       else { await rpc("kayitEkle", payload); setSuccessMessage("Yeni kayıt oluşturuldu."); }
       setDraft(blankDraft()); setBulkSerials([{ id: bulkSerialNextId.current++, value: "" }]); void refreshActivity();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Kayıt oluşturulamadı."); }
+    } catch (cause) {
+      if (cause instanceof SerialConflict) setDuplicates([cause.serial]);
+      else setError(cause instanceof Error ? cause.message : "Kayıt oluşturulamadı.");
+    }
     finally { setBusy(false); }
   };
   const openRecord = (record: Device) => { window.history.pushState({ ...(window.history.state || {}), loonaPage: page, loonaModal: true }, "", window.location.href); setCompanyGroup(null); setSelected(record); setPdfFaultPickerOpen(false); setEditing(false); setServiceVisit(false); };
@@ -807,9 +835,18 @@ export function LoonaApp() {
   if (selected && !servicePdfFaults.length && hasService(selected)) servicePdfFaults.push({ key: "record:__service__", visitId: "", faultId: "__service__", title: "Teknik servis ? Genel rapor", summary: selected.bildirilenArizalar || "Servis ?zeti" });
 
   return <main className="loona-app">
-    {page === "home" && <><header className="loona-home-header"><img src="/loona-logo.png" alt="Loona" /><span>Loona Robot Köpek · Takip</span></header><section className="loona-home-cards" aria-label="Loona işlemleri"><HomeCard icon={<Plus />} title="Yeni Oluştur" detail="Müşteri ve seri numarası kaydet" onClick={() => { setDraft(blankDraft()); navigate("create"); }} /><HomeCard icon={<Search />} title="Sorgula" detail="Mevcut müşteri kayıtlarını sorgula" onClick={() => navigate("search")} /><HomeCard icon={<span className="loona-list-icon">☷</span>} title="Tüm Kayıtlar" detail="Kayıtlı tüm müşterileri görüntüle" onClick={() => navigate("all")} /><HomeCard icon={<Wrench />} title="Teknik Servis" detail="Servis işlemi bulunan kayıtları görüntüle" onClick={() => navigate("service")} /><HomeCard icon={<span className="loona-list-icon">▥</span>} title="Durum Raporu" detail="Loona satış ve gönderim istatistikleri" onClick={() => navigate("report")} /></section><LoonaMailbox /><section className="loona-activity"><div className="loona-section-heading"><div><h2>Hareketler</h2><p>Yeni kayıtlar, güncellemeler ve teknik servis başvuruları</p></div></div>{activityError ? <p className="loona-muted">Hareketler şu anda yüklenemiyor.</p> : activity.length ? <div className="loona-activity-list">{activity.map((item) => { const changes = activityChanges(item.changed_fields); return <article key={item.id}><time>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.occurred_at))}</time><span>{activityLabel(item.activity_type)}</span><div className="loona-activity-person"><strong>{item.customer_name || "İsimsiz kayıt"}</strong><small>{item.serial_number || "Seri numarası belirtilmemiş"}</small><small className="loona-activity-platform">{item.platform_label || "Platform belirtilmemiş"}</small></div>{changes.length > 0 && <small className="loona-activity-changes">Düzenlenen: {changes.join(", ")}</small>}</article>; })}</div> : <p className="loona-muted">Henüz hareket yok.</p>}</section></>}
+    {page === "home" && <><header className="loona-home-header"><img src="/loona-logo.png" alt="Loona" /><span>Loona Robot Köpek · Takip</span></header><section className="loona-home-cards" aria-label="Loona işlemleri"><HomeCard icon={<Plus />} title="Yeni Oluştur" detail="Müşteri ve seri numarası kaydet" onClick={() => { setDuplicates([]); setDraft(blankDraft()); navigate("create"); }} /><HomeCard icon={<Search />} title="Sorgula" detail="Mevcut müşteri kayıtlarını sorgula" onClick={() => navigate("search")} /><HomeCard icon={<span className="loona-list-icon">☷</span>} title="Tüm Kayıtlar" detail="Kayıtlı tüm müşterileri görüntüle" onClick={() => navigate("all")} /><HomeCard icon={<Wrench />} title="Teknik Servis" detail="Servis işlemi bulunan kayıtları görüntüle" onClick={() => navigate("service")} /><HomeCard icon={<span className="loona-list-icon">▥</span>} title="Durum Raporu" detail="Loona satış ve gönderim istatistikleri" onClick={() => navigate("report")} /></section><LoonaMailbox /><section className="loona-activity"><div className="loona-section-heading"><div><h2>Hareketler</h2><p>Yeni kayıtlar, güncellemeler ve teknik servis başvuruları</p></div></div>{activityError ? <p className="loona-muted">Hareketler şu anda yüklenemiyor.</p> : activity.length ? <div className="loona-activity-list">{activity.map((item) => { const changes = activityChanges(item.changed_fields); return <article key={item.id}><time>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.occurred_at))}</time><span>{activityLabel(item.activity_type)}</span><div className="loona-activity-person"><strong>{item.customer_name || "İsimsiz kayıt"}</strong><small>{item.serial_number || "Seri numarası belirtilmemiş"}</small><small className="loona-activity-platform">{item.platform_label || "Platform belirtilmemiş"}</small></div>{changes.length > 0 && <small className="loona-activity-changes">Düzenlenen: {changes.join(", ")}</small>}</article>; })}</div> : <p className="loona-muted">Henüz hareket yok.</p>}</section></>}
 
-    {page === "create" && <>{nav("Yeni kayıt")}<PageHeading title="Yeni Kayıt Oluştur" detail="Müşteri ve cihaz bilgilerini girerek yeni kayıt oluşturun." /><InlineNotice message={message} error={error} /><form className="loona-form loona-panel" onSubmit={submitRecord}><RecordFields value={draft} onChange={setDraft} />{draft.platform === "Kurumsal" && <section className="loona-bulk-serials"><div className="loona-section-heading"><div><h3>Cihaz seri numaraları</h3><p>Her cihazı kamerayla okutabilir veya numarayı yazabilirsin.</p></div><button className="loona-button loona-button-secondary" type="button" onClick={() => setBulkSerials((current) => [...current, { id: bulkSerialNextId.current++, value: "" }])}><Plus size={16} /> Satır ekle</button></div><div className="loona-bulk-serial-list">{bulkSerials.map((item, index) => <div className="loona-bulk-serial-row" key={item.id}><SerialField label={`Cihaz ${index + 1} · Seri Nu (S/N)`} value={item.value} onChange={(value) => setBulkSerials((current) => current.map((entry) => entry.id === item.id ? { ...entry, value } : entry))} /><button className="loona-icon-button" type="button" aria-label={`Cihaz ${index + 1} seri numarasını kaldır`} title="Satırı kaldır" onClick={() => setBulkSerials((current) => current.length === 1 ? [{ ...current[0], value: "" }] : current.filter((entry) => entry.id !== item.id))}><X size={16} /></button></div>)}</div></section>}<FaultEditor value={draft.servis.arizalar || []} onChange={(faults) => setDraft((current) => ({ ...current, servis: { ...current.servis, arizalar: faults } }))} /><div className="loona-form-actions"><button className="loona-button loona-button-primary" disabled={busy}><Plus size={16} /> {busy ? "Kaydediliyor…" : "Kaydı Oluştur"}</button></div></form></>}
+    {page === "create" && <>{nav("Yeni kayıt")}<PageHeading title="Yeni Kayıt Oluştur" detail="Müşteri ve cihaz bilgilerini girerek yeni kayıt oluşturun." /><InlineNotice message={message} error={error} /><form className="loona-form loona-panel" onSubmit={submitRecord}><RecordFields value={draft} onChange={setDraft} />{draft.platform === "Kurumsal" && <section className="loona-bulk-serials"><div className="loona-section-heading"><div><h3>Cihaz seri numaraları</h3><p>Her cihazı kamerayla okutabilir veya numarayı yazabilirsin.</p></div><button className="loona-button loona-button-secondary" type="button" onClick={() => setBulkSerials((current) => [...current, { id: bulkSerialNextId.current++, value: "" }])}><Plus size={16} /> Satır ekle</button></div><div className="loona-bulk-serial-list">{bulkSerials.map((item, index) => <div className="loona-bulk-serial-row" key={item.id}><SerialField label={`Cihaz ${index + 1} · Seri Nu (S/N)`} value={item.value} onChange={(value) => setBulkSerials((current) => current.map((entry) => entry.id === item.id ? { ...entry, value } : entry))} /><button className="loona-icon-button" type="button" aria-label={`Cihaz ${index + 1} seri numarasını kaldır`} title="Satırı kaldır" onClick={() => setBulkSerials((current) => current.length === 1 ? [{ ...current[0], value: "" }] : current.filter((entry) => entry.id !== item.id))}><X size={16} /></button></div>)}</div></section>}<FaultEditor value={draft.servis.arizalar || []} onChange={(faults) => setDraft((current) => ({ ...current, servis: { ...current.servis, arizalar: faults } }))} />
+      {duplicates.filter(serial => draft.platform === "Kurumsal" && bulkSerials.some(item => item.value.trim())
+        ? bulkSerials.some(item => item.value.trim() === serial)
+        : draft.seriNo.trim() === serial).map(serial => (
+        <div key={serial} className="loona-notice is-error loona-serial-conflict" role="alert">
+          <span><strong>{serial}</strong> seri numarası zaten kayıtlı. Formdaki bilgileriniz korundu.</span>
+          <button type="button" className="loona-button" disabled={busy} onClick={() => void viewDuplicate(serial)}>Kaydı görüntüle</button>
+        </div>
+      ))}
+      <div className="loona-form-actions"><button className="loona-button loona-button-primary" disabled={busy}><Plus size={16} /> {busy ? "Kaydediliyor…" : "Kaydı Oluştur"}</button></div></form></>}
 
     {page === "search" && <>{nav("Sorgula")}<PageHeading title="Kayıt Sorgula" detail="Kayıtlı müşteriyi bulmak için en az bir alanı doldurun." /><form className="loona-form loona-panel" onSubmit={searchRecords}><div className="loona-form-grid"><Field label="Ad Soyad" value={query.adSoyad} onChange={(value) => setQuery((current) => ({ ...current, adSoyad: value }))} /><Field label="Telefon" value={query.telefon} onChange={(value) => setQuery((current) => ({ ...current, telefon: value }))} /><Field label="E-posta" type="email" value={query.email} onChange={(value) => setQuery((current) => ({ ...current, email: value }))} /><Field label="Sipariş Nu" value={query.siparisNo} onChange={(value) => setQuery((current) => ({ ...current, siparisNo: value }))} /><Field label="Seri Nu (S/N)" value={query.seriNo} onChange={(value) => setQuery((current) => ({ ...current, seriNo: value }))} /></div><div className="loona-form-actions"><button className="loona-button loona-button-primary" disabled={busy}><Search size={16} /> {busy ? "Sorgulanıyor…" : "Sorgula"}</button></div></form>{searched && (searchResults.length ? <><div className="loona-section-heading"><h2>Sonuçlar · {searchResults.length}</h2></div><RecordGrid rows={searchResults} onOpen={openRecord} /></> : !error && <p className="loona-empty">Eşleşen kayıt bulunamadı.</p>)}</>}
 

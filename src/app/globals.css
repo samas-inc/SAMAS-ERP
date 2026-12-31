@@ -726,6 +726,7 @@ h1, h2 { font-family: var(--font-heading); }
 .loona-fault-card-heading { display: flex; align-items: center; justify-content: space-between; }
 .loona-icon-button { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid var(--line); border-radius: 50%; color: #c6c8d3; background: rgb(255 255 255 / 5%); cursor: pointer; }
 .loona-notice { margin: 10px 0; padding: 10px 12px; border: 1px solid rgb(52 211 153 / 24%); border-radius: 9px; color: #aee8c7; background: rgb(16 185 129 / 9%); font-size: 12px; white-space: pre-wrap; }
+.loona-serial-conflict { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; overflow-wrap: anywhere; }
 .loona-notice.is-error { border-color: rgb(248 113 113 / 25%); color: #ffc3c3; background: rgb(239 68 68 / 8%); }
 .loona-list-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 15px; margin: 0 0 12px; }
 .loona-list-heading > div:first-child { display: flex; min-width: 0; align-items: center; gap: 12px; }
@@ -1523,3 +1524,26 @@ h1, h2 { font-family: var(--font-heading); }
 }
 
 .overview-marketplaces { margin-top: 20px; min-width: 0; gap: 10px; }
+
+.offers-head,.offers-tabs,.offer-edit,.offer-main,.offers .secondary-button,.offer-nav{display:flex;align-items:center;gap:9px}
+.offers-head,.offers-tabs,.offer-edit,.offer-nav{flex-wrap:wrap}
+.offers-head,.offer-edit,.offers>p{padding:16px 20px}
+.offers h2{font-size:17px;margin:0 auto 0 0}
+.offers input{background:#0c0e17;border:1px solid #ffffff24;border-radius:8px;color:#f0efff;padding:10px;font:inherit;min-width:0;max-width:100%}
+.offers-head input{width:260px}
+.offers-tabs{padding:0 20px 14px;gap:6px}
+.offers-tabs button,.offer-nav button{border:1px solid transparent;border-radius:8px;background:#ffffff06;padding:9px 13px;color:#babdd1;font:inherit;cursor:pointer}
+.offers-tabs b{margin-left:5px;color:#cec4ff}
+.offers-tabs button[aria-pressed=true],.offer-nav button[aria-pressed=true]{background:#9474ff24;border-color:#9474ff55;color:white}
+.offers,.offer-nav{font-size:12px}
+.offer-row{display:grid;grid-template-columns:minmax(0,1fr) 112px 64px 138px 90px;align-items:center;gap:12px;padding:14px 20px;border-top:1px solid #ffffff14}
+.offer-main img,.offer-main>.marketplace-product-image-empty{flex:none;width:48px;height:48px;border-radius:9px;object-fit:contain;background:#fff}
+.offer-main,.offers p{overflow-wrap:anywhere}
+.offers small{display:block;color:#a1a7c1;font-size:11px;margin:4px 0}
+.offer-state{justify-self:start;color:#ffcd97;background:#ffa24e12;padding:5px 9px;border-radius:12px}
+.offer-state[data-live=true],.offers [role=status]{color:#7be8bf;background:#45db9a12}
+.offer-edit{background:#9583ff0d;align-items:end}
+.offer-edit input{display:block;margin-top:5px;width:150px}
+.offer-edit .secondary-button{margin-left:auto}
+.offers [role=alert]{color:#ffadad;flex-basis:100%}
+@media(max-width:850px){.offer-row{grid-template-columns:1fr 1fr}.offer-main{grid-column:1/-1}.offer-row,.offers-head,.offer-edit{padding:12px}.offer-edit .secondary-button{margin-left:0}.offers-head input{flex:1 1 170px}}
