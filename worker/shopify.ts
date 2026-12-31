@@ -32,7 +32,7 @@ const shortId = (id: string) => id.split("/").pop()!;
 const cents = (money: Money) => Math.round(Number(money.shopMoney.amount) * 100);
 
 let cached: { token: string; expires: number; shop: string; client: string } | undefined;
-async function query<T>(env: ShopifyEnv, query: string, variables: Record<string, unknown> = {}): Promise<T> {
+export async function query<T>(env: ShopifyEnv, query: string, variables: Record<string, unknown> = {}): Promise<T> {
   const { SHOPIFY_SHOP: shop, SHOPIFY_CLIENT_ID: client, SHOPIFY_CLIENT_SECRET: secret } = env;
   if (!shop || !/^[a-z0-9-]+\.myshopify\.com$/.test(shop) || !client || !secret) throw Error("Shopify ayarları eksik.");
   const base = "https://" + shop + "/admin/";

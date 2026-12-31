@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ShoppingBag, Check, Copy, ExternalLink, Eye, Package, Printer, RefreshCw, Trash2, Unplug, X } from "lucide-react";
+import { ShoppingBag, Check, Copy, ExternalLink, Eye, Package, Printer, RefreshCw, Trash2, Unplug, Upload, X } from "lucide-react";
 import { init as initZplRenderer, zplToBase64MultipleAsync } from "zpl-renderer-js/external";
 import { formatCurrency, Product } from "@/lib/products";
 import { ModalBackdrop } from "@/features/inventory/modal-backdrop";
@@ -330,6 +330,51 @@ export function MarketplaceOverview({onSelect}: {onSelect: (name: Marketplace) =
     {overview ? <MarketplaceSummary {...overview} onSelect={onSelect} /> :
       <p role="status">{error || "Pazaryeri özeti yükleniyor…"}</p>}
   </section>;
+}
+
+function StockExport({ market, busy, onSync, children }: {market:Marketplace; busy:boolean; onSync:()=>void; children:React.ReactNode}) {
+  const [message,setMessage]=useState("");
+  const [sending,setSending]=useState(false);
+  const url="/api/marketplaces/stock-export?marketplace="+market;
+  useEffect(()=>{
+    const controller=new AbortController();
+    fetch(url,{cache:"no-store",signal:controller.signal}).then(r=>r.json()).then(r=>{
+      if(!controller.signal.aborted)setMessage(stockReport(r));
+    }).catch(()=>{if(!controller.signal.aborted)setMessage("Aktarım bilgisi alınamadı.")});
+    return ()=>controller.abort();
+  },[url]);
+  async function send(){
+    if(!window.confirm(platformName(market)+" mağazasında eşleşmiş ürünlerin stokları ERP’deki kullanılabilir adetlerle güncellensin mi?"))return;
+    setSending(true);
+    try{
+      const response=await fetch(url,{method:"POST"});
+      setMessage(stockReport(await response.json()));
+    }catch{setMessage("Aktarım sonucu alınamadı.")}
+    finally{setSending(false)}
+  }
+  return (
+    <div className="marketplace-heading">
+      <div className="marketplace-sync-info">
+        {children}
+        <p role="status">Otomatik stok aktarımı · 12 saatte bir{message}</p>
+      </div>
+      <div className="marketplace-sync-actions">
+        <button type="button" className="secondary-button" disabled={busy || sending} onClick={onSync}>
+          <RefreshCw size={15} /> Şimdi eşitle
+        </button>
+        <button type="button" className="secondary-button" disabled={busy || sending} onClick={send}>
+          <Upload size={15} /> {sending ? "Gönderiliyor…" : "Stokları gönder"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function stockReport(r:{error?:string;started?:number;sent?:number;ticket?:string;skipped?:string[]}){
+  const date=r.started?" · "+new Date(r.started).toLocaleString("tr-TR"):"";
+  if(r.error)return date+" · "+r.error;
+  if(r.sent===undefined)return date?date+" · Sonuç bekleniyor":"";
+  return date+" · "+(r.sent?r.sent+" güncelleme "+(r.ticket?"işleme alındı":"gönderildi"):"Gönderilecek fark yok")+(r.skipped?.length?" · Atlanan kodlar: "+r.skipped.join(", "):"");
 }
 
 export function MarketplaceMappingPage({initial = "trendyol"}: {initial?: Marketplace}) {
@@ -675,21 +720,13 @@ export function MarketplaceMappingPage({initial = "trendyol"}: {initial?: Market
             </button>
             {cooldown && !syncingAll && <small>Toplu kontrol 5 dakikada bir yapılabilir.</small>}
         </>}>
-        <div className="marketplace-heading">
-          <div>
+        <StockExport key={marketplace} market={marketplace} busy={busy || syncingAll} onSync={() => void sync()}>
             <h2><Unplug size={17} /> {platformName(marketplace)} siparişleri</h2>
             <small className="marketplace-catalog-summary">{connected ? "Canlı bağlantı açık" : "Canlı bağlantı bekleniyor"}</small>
             <p>{syncStatus?.last_sync_at ? `Son başarılı eşitleme: ${new Date(syncStatus.last_sync_at).toLocaleString("tr-TR")}` : "Henüz başarılı eşitleme yok"}</p>
             <small className="marketplace-catalog-summary">{platformName(marketplace)} kataloğu: {data.catalogSummary.total} {marketplace === "shopify" || marketplace === "ikas" ? "varyant" : "ürün"} · {data.catalogSummary.active} aktif</small>
             {syncStatus?.last_error && <small className="marketplace-connection-error" role="alert">{syncStatus.last_error}</small>}
-          </div>
-          <div className="marketplace-sync-actions">
-            <button className="secondary-button" disabled={busy} onClick={() => void sync()}>
-              <RefreshCw size={15} /> Şimdi eşitle
-            </button>
-
-          </div>
-        </div>
+        </StockExport>
       </MarketplaceSummary>
 
       <section className="catalog-panel">

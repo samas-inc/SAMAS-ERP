@@ -5,7 +5,7 @@ workers_dev = true
 preview_urls = false
 
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/5 * * * *", "1,4,7,9,11 6,18 * * *"]
 
 [[durable_objects.bindings]]
 name = "ORDER_ROOM"

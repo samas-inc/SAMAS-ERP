@@ -67,7 +67,7 @@ const orderFields = `id merchantId orderNumber orderedAt updatedAt cancelledAt d
   orderLineItems{id quantity price discountPrice status deleted variant{id name barcodeList}}`;
 const productFields =
   "id name deleted variants{id sku barcodeList isActive images{imageId}}";
-async function connect(env: IkasEnv) {
+export async function ikasToken(env: IkasEnv) {
   const {
     IKAS_STORE: store,
     IKAS_CLIENT_ID: id,
@@ -89,6 +89,10 @@ async function connect(env: IkasEnv) {
   );
   if (!auth.ok) throw Error("ikas oturum hatası " + auth.status);
   const token = (await auth.json()) as { access_token: string };
+  return token.access_token;
+}
+async function connect(env: IkasEnv) {
+  const accessToken = await ikasToken(env);
   return async function list<T>(
     resource: "listOrder" | "listProduct",
     filter = "",
@@ -111,7 +115,7 @@ async function connect(env: IkasEnv) {
         {
           method: "POST",
           headers: {
-            Authorization: "Bearer " + token.access_token,
+            Authorization: "Bearer " + accessToken,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ query }),

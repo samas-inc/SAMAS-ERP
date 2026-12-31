@@ -1,3 +1,4 @@
+import { channels, exportStock } from "./stock-export";
 import { ikasLoonaContact, confirmIkas, mapIkas, syncIkas, type IkasEnv } from "./ikas";
 import { confirmDispatch, mapShopify, shopifyHook, shopifyView, syncShopify, type ShopifyEnv } from "./shopify";
 import type { D1Database } from "@cloudflare/workers-types";
@@ -7,7 +8,7 @@ import { getHepsiburadaLabel, getMarketplaceMappings, getTrendyolCommonLabel, in
 import { announce, connectOrders, type StreamEnv } from "./order-room";
 export { OrderRoom } from "./order-room";
 
-interface Env extends StreamEnv, ShopifyEnv, IkasEnv {
+export interface Env extends StreamEnv, ShopifyEnv, IkasEnv {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
   SESSION_SECRET?: string;
@@ -238,6 +239,17 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
       env.DB.prepare("SELECT id, product_id, type, quantity, occurred_at, note FROM stock_movements ORDER BY occurred_at DESC").all<{ id: string; product_id: string; type: "in" | "out"; quantity: number; occurred_at: string; note: string }>(),
     ]);
     return json({ categories: categoryRows.results.map((row) => row.name), movements: movementRows.results.map((row) => ({ id: row.id, productId: row.product_id, type: row.type, quantity: row.quantity, occurredAt: row.occurred_at, note: row.note })) }, 200, origin);
+  }
+
+  if(url.pathname==="/api/marketplaces/stock-export"){
+    const market=channels.find(m=>m===url.searchParams.get("marketplace"));
+    if(!market)return json({error:"Pazaryeri seçin"},400,origin);
+    if(method==="POST")return json(await exportStock(env,market),200,origin);
+    if(method==="GET"){
+      if(url.searchParams.get("preview")==="1")return json(await exportStock(env,market,true),200,origin);
+      const row=await env.DB.prepare("SELECT started,report FROM stock_export WHERE market=?").bind(market).first<{started:number;report:string|null}>();
+      return json(row?{started:row.started,...JSON.parse(row.report||"{}")}:{},200,origin);
+    }
   }
 
   if (url.pathname === "/api/marketplace-mappings" && method === "GET") {
@@ -486,7 +498,16 @@ async function handleRequest(request: Request, env: Env, origin?: string, contex
 }
 
 const worker = {
-  async scheduled(_controller: unknown, env: Env, context: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
+  async scheduled(_controller: { cron: string; scheduledTime: number }, env: Env, context: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
+    if (_controller.cron === "1,4,7,9,11 6,18 * * *") {
+      const minute = new Date(_controller.scheduledTime).getUTCMinutes();
+      if (minute === 1) context.waitUntil(syncMarketplaceOrders(env, "trendyol"));
+      else {
+        const market = channels[[4,7,9,11].indexOf(minute)];
+        if (market) context.waitUntil(exportStock(env, market));
+      }
+      return;
+    }
     context.waitUntil(syncMarketplaces(env));
     const now = new Date();
     context.waitUntil(syncIkas(env, now.getUTCMinutes() < 5));
